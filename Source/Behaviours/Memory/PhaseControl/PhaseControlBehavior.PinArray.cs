@@ -226,10 +226,7 @@ namespace AnySilkBoss.Source.Behaviours.Memory
                 {
                     behaviour = new FsmObject { Value = this },
                     methodName = new FsmString("PauseSpike") { Value = "PauseSpike" },
-                    parameters = new FsmVar[]
-                {
-                    new FsmVar(typeof(int)) { intValue = _currentPhase.Value }
-                },
+                    parameters = new FsmVar[0],
                 },
                 // 3. 停止 BOSS 其他攻击
                 new SendEventByName
@@ -279,8 +276,8 @@ namespace AnySilkBoss.Source.Behaviours.Memory
             {
                 new Wait
                 {
-                    time = new FsmFloat(999f),
-                    finishEvent = null
+                    time = new FsmFloat(8f),
+                    finishEvent = _pinArrayRoarDoneEvent
                 }
             };
         }
@@ -335,7 +332,8 @@ namespace AnySilkBoss.Source.Behaviours.Memory
                     behaviour = new FsmObject { Value = this },
                     methodName = new FsmString("StartPinArraySpecialAttack") { Value = "StartPinArraySpecialAttack" },
                     parameters = new FsmVar[0]
-                }
+                },
+                new Wait { time = new FsmFloat(30f), finishEvent = _pinArrayStartDoneEvent }
             };
         }
 
@@ -389,10 +387,6 @@ namespace AnySilkBoss.Source.Behaviours.Memory
 
             // 9. 等待所有 Pin 完成攻击
             yield return new WaitForSeconds(2.0f);
-
-            // 10. 恢复地刺系统（根据当前阶段重新启动循环）
-            var spikeFloorsParent = _bossScene?.transform.Find("Spike Floors")?.gameObject;
-            MemorySpikeFloorBehavior.ResumeSpikeSystem(spikeFloorsParent);
 
             Log.Info("[PinArray] 大招主流程完成");
 
@@ -660,13 +654,14 @@ namespace AnySilkBoss.Source.Behaviours.Memory
 
                 // 发送 ATTACK 事件（Pin 在 PinArray Ready 状态等待此事件）
                 var fsm = pin.LocateMyFSM("Control");
-                if (fsm != null)
-                {
-                    fsm.SendEvent("ATTACK");
-                }
-                else
+                if (fsm == null)
                 {
                     Log.Warn("[PinArray] FireAllPinsSequentially: Pin 缺少 Control FSM");
+                }
+                else if (fsm.isActiveAndEnabled && fsm.ActiveStateName == "PinArray Ready")
+                {
+                    // 砸空超时的实例可能已被其他攻击重新借走，保留间隔但不向它补发。
+                    fsm.SendEvent("ATTACK");
                 }
 
                 bool hasNext = i < allPinsToFire.Count - 1;
@@ -776,14 +771,24 @@ namespace AnySilkBoss.Source.Behaviours.Memory
             {
                 _attackControl.SendEvent("ATTACK START");
             }
-            // 清理 Pin 列表
+            // 只收本次针阵还停在准备链上的针，已发射或被其他攻击借用的实例自行收尾。
+            if (_pinManager != null)
+            {
+                foreach (var pin in _pinArrayAllPins)
+                {
+                    if (pin == null || !pin.activeInHierarchy) continue;
+                    var fsm = pin.LocateMyFSM("Control");
+                    if (fsm != null && fsm.ActiveStateName?.StartsWith("PinArray ", System.StringComparison.Ordinal) == true)
+                        _pinManager.RecyclePinProjectile(pin);
+                }
+            }
             _pinArrayAllPins.Clear();
             _pinArrayWaveAPins.Clear();
             _pinArrayWaveBPins.Clear();
 
 
             var spikeFloorsParent = _bossScene?.transform.Find("Spike Floors")?.gameObject;
-            MemorySpikeFloorBehavior.ResumeSpikeSystem(spikeFloorsParent);
+            MemorySpikeFloorBehavior.ResumeSpikeSystem(spikeFloorsParent, _currentPhase?.Value ?? 0);
 
             Log.Info("[PinArray] 大招结束，已清理");
         }

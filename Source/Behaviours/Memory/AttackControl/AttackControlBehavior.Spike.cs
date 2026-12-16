@@ -25,7 +25,7 @@ namespace AnySilkBoss.Source.Behaviours.Memory
         private GameObject? _spikeFloorsParent;       // Spike Floors 父物体
         private FsmBool? _spikeAttackPending;         // 是否有待触发的地刺攻击
         private FsmInt? _currentPhaseVar;             // 当前阶段变量
-        private int _activeSpikeCount = 0;            // 当前活跃地刺数量
+        private int _appliedSpikePhase;
         private bool _spikeSystemInitialized = false;
         private const int MaxSpikeEnsurePhase = 3;    // 仅 P1-P3 自动兜底补 SpikeAttackPending
         
@@ -281,7 +281,7 @@ namespace AnySilkBoss.Source.Behaviours.Memory
                 return;
             }
 
-            bool phaseChanged = _currentPhaseVar == null || _currentPhaseVar.Value != currentPhase;
+            bool phaseChanged = _appliedSpikePhase != currentPhase;
             if (_currentPhaseVar != null && phaseChanged)
             {
                 _currentPhaseVar.Value = currentPhase;
@@ -289,6 +289,7 @@ namespace AnySilkBoss.Source.Behaviours.Memory
 
             if (phaseChanged)
             {
+                _appliedSpikePhase = currentPhase;
                 MemorySpikeFloorBehavior.SetAllSpikesPhase(_spikeFloorsParent, currentPhase);
             }
 
@@ -317,13 +318,14 @@ namespace AnySilkBoss.Source.Behaviours.Memory
             // 获取当前阶段
             int currentPhase = ResolveCurrentSpikePhase();
 
-            bool phaseChanged = _currentPhaseVar == null || _currentPhaseVar.Value != currentPhase;
+            bool phaseChanged = _appliedSpikePhase != currentPhase;
             if (_currentPhaseVar != null && phaseChanged)
             {
                 _currentPhaseVar.Value = currentPhase;
             }
             if (phaseChanged)
             {
+                _appliedSpikePhase = currentPhase;
                 MemorySpikeFloorBehavior.SetAllSpikesPhase(_spikeFloorsParent, currentPhase);
             }
 
@@ -332,7 +334,7 @@ namespace AnySilkBoss.Source.Behaviours.Memory
 
             // 计算需要触发的数量
             int targetCount = Mathf.Clamp(currentPhase, 1, 6);
-            int toTrigger = targetCount - currentActiveCount;
+            int toTrigger = ArenaRules.Shortfall(targetCount, currentActiveCount);
 
             if (toTrigger > 0)
             {
@@ -494,7 +496,7 @@ namespace AnySilkBoss.Source.Behaviours.Memory
             var behaviors = _spikeFloorsParent.GetComponentsInChildren<MemorySpikeFloorBehavior>();
             foreach (var behavior in behaviors)
             {
-                if (!behavior.IsIdle())
+                if (behavior.CountsAsActiveSpike())
                 {
                     count++;
                 }
@@ -505,22 +507,26 @@ namespace AnySilkBoss.Source.Behaviours.Memory
 
         private int ResolveCurrentSpikePhase()
         {
-            int phase = _currentPhaseVar?.Value ?? 1;
+            int attackControlPhase = _currentPhaseVar?.Value ?? 0;
+            if (attackControlPhase >= 1 && attackControlPhase <= 6)
+            {
+                return attackControlPhase;
+            }
 
             var phaseControlFsm = FSMUtility.LocateMyFSM(gameObject, "Phase Control");
             var phaseControlVar = phaseControlFsm?.FsmVariables.FindFsmInt("CurrentPhase");
-            if (phaseControlVar != null && phaseControlVar.Value > phase)
+            if (phaseControlVar != null && phaseControlVar.Value >= 1 && phaseControlVar.Value <= 6)
             {
-                phase = phaseControlVar.Value;
+                return phaseControlVar.Value;
             }
 
             int statePhase = ParsePhaseFromStateName(phaseControlFsm?.ActiveStateName);
-            if (statePhase > phase)
+            if (statePhase >= 1 && statePhase <= 6)
             {
-                phase = statePhase;
+                return statePhase;
             }
 
-            return Mathf.Clamp(phase, 1, 6);
+            return 1;
         }
 
         private int ParsePhaseFromStateName(string? stateName)

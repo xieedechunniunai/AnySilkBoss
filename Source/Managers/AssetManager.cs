@@ -94,7 +94,6 @@ namespace AnySilkBoss.Source.Managers
         /// <summary>AssetPool 容器（存放所有外部资源）</summary>
         private GameObject? _assetPool;
 
-        private bool _initialized = false;
 
         /// <summary>正在加载的资源（防止重复加载）</summary>
         private readonly HashSet<string> _loadingAssets = new();
@@ -115,7 +114,6 @@ namespace AnySilkBoss.Source.Managers
         private void Awake()
         {
             CreateAssetPool();
-            _initialized = true;
             Log.Info("[AssetManager] 已初始化（统一持久化缓存架构）");
         }
 
@@ -125,73 +123,31 @@ namespace AnySilkBoss.Source.Managers
         /// </summary>
         public IEnumerator PreloadAllExternalAssets()
         {
-            if (_externalAssetsPreloaded || _preloadingExternalAssets)
+            if (_preloadingExternalAssets)
             {
-                Log.Debug("[AssetManager] 外部资源已预加载或正在预加载，跳过");
-                // 等待预加载完成
-                while (_preloadingExternalAssets)
-                {
-                    yield return null;
-                }
+                yield return WaitForPreload();
                 yield break;
             }
-
+            CleanupInvalidCaches();
             _preloadingExternalAssets = true;
-            Log.Info("[AssetManager] 开始预加载所有外部资源...");
-
-            // 收集所有需要预加载的外部资源（BundleName 不为 null 的资源）
-            var externalAssets = new List<string>();
-            foreach (var kvp in _assetConfig)
+            try
             {
-                if (kvp.Value.BundleName != null)
-                {
-                    externalAssets.Add(kvp.Key);
-                }
+                var external = _assetConfig.Where(p => p.Value.BundleName != null).Select(p => p.Key).ToArray();
+                yield return LoadAssetsAsync(external);
+                int loaded = external.Count(IsAssetLoaded);
+                _externalAssetsPreloaded = loaded == external.Length;
+                Log.Info($"[AssetManager] 外部资源 {loaded}/{external.Length}");
             }
-
-            if (externalAssets.Count == 0)
-            {
-                Log.Info("[AssetManager] 没有需要预加载的外部资源");
-                _externalAssetsPreloaded = true;
-                _preloadingExternalAssets = false;
-                yield break;
-            }
-
-            Log.Info($"[AssetManager] 需要预加载 {externalAssets.Count} 个外部资源: {string.Join(", ", externalAssets)}");
-
-            // 批量加载所有外部资源
-            yield return LoadAssetsAsync(externalAssets.ToArray());
-
-            // 验证加载结果
-            int loadedCount = 0;
-            int failedCount = 0;
-            foreach (var assetName in externalAssets)
-            {
-                if (IsAssetLoaded(assetName))
-                {
-                    loadedCount++;
-                }
-                else
-                {
-                    failedCount++;
-                    Log.Warn($"[AssetManager] 预加载失败: {assetName}");
-                }
-            }
-
-            _externalAssetsPreloaded = true;
-            _preloadingExternalAssets = false;
-            Log.Info($"[AssetManager] 外部资源预加载完成: 成功 {loadedCount}，失败 {failedCount}");
+            finally { _preloadingExternalAssets = false; }
         }
 
-        /// <summary>
-        /// 等待外部资源预加载完成
-        /// </summary>
         public IEnumerator WaitForPreload()
         {
-            while (!_externalAssetsPreloaded)
-            {
-                yield return null;
-            }
+            if (!_preloadingExternalAssets && !_externalAssetsPreloaded)
+                StartCoroutine(PreloadAllExternalAssets());
+            float until = Time.realtimeSinceStartup + 15f;
+            while (_preloadingExternalAssets && Time.realtimeSinceStartup < until) yield return null;
+            if (_preloadingExternalAssets) Log.Warn("[AssetManager] 预加载超时，仅使用就绪资源");
         }
 
         /// <summary>
@@ -223,6 +179,13 @@ namespace AnySilkBoss.Source.Managers
         /// </summary>
         private void OnSceneLoaded(Scene scene, LoadSceneMode mode)
         {
+            if (mode == LoadSceneMode.Additive && BorrowedScenePath != null &&
+                string.Equals(scene.path, BorrowedScenePath, StringComparison.OrdinalIgnoreCase) &&
+                scene != SceneManager.GetActiveScene())
+            {
+                foreach (var root in scene.GetRootGameObjects()) root.SetActive(false);
+                return;
+            }
             // 预加载期间跳过缓存清理（附加场景加载会触发此事件）
             if (_preloadingExternalAssets)
             {
@@ -239,6 +202,8 @@ namespace AnySilkBoss.Source.Managers
 
             Log.Debug($"[AssetManager] 场景切换: {scene.name}，检查缓存有效性");
             CleanupInvalidCaches();
+            if (scene.name == MemoryManager.Arena && !_externalAssetsPreloaded)
+                StartCoroutine(PreloadAllExternalAssets());
         }
 
         /// <summary>
@@ -277,6 +242,7 @@ namespace AnySilkBoss.Source.Managers
             }
 
             int totalRemoved = globalKeysToRemove.Count + externalKeysToRemove.Count;
+            if (externalKeysToRemove.Count != 0) _externalAssetsPreloaded = false;
             if (totalRemoved > 0)
             {
                 Log.Info($"[AssetManager] 清理了 {totalRemoved} 个失效的缓存引用");
@@ -340,7 +306,7 @@ namespace AnySilkBoss.Source.Managers
             if (config.BundleName == null)
             {
                 // 全局资源检查缓存
-                return _globalBundleCache.Keys.Any(k => k.Item2 == assetName);
+                return _globalBundleCache.Any(p => p.Key.Item2 == assetName && p.Value != null);
             }
             else
             {
@@ -412,30 +378,15 @@ namespace AnySilkBoss.Source.Managers
             if (_loadingAssets.Contains(assetName))
             {
                 Log.Debug($"[AssetManager] 资源 '{assetName}' 正在加载中，等待完成...");
-                while (_loadingAssets.Contains(assetName))
+                float until = Time.realtimeSinceStartup + 15f;
+                while (_loadingAssets.Contains(assetName) && Time.realtimeSinceStartup < until)
                 {
                     yield return null;
                 }
                 yield break;
             }
 
-            // 标记为正在加载
-            _loadingAssets.Add(assetName);
-
-            // 根据是否有 ObjectPath 分发加载方式
-            if (config.ObjectPath == null)
-            {
-                // 从 bundle 精确匹配资源名
-                yield return LoadFromExternalBundle(assetName, config.BundleName);
-            }
-            else
-            {
-                // 加载场景后按路径查找对象
-                yield return LoadFromSceneBundle(assetName, config.BundleName, config.ObjectPath);
-            }
-
-            // 加载完成，移除标记
-            _loadingAssets.Remove(assetName);
+            yield return LoadFromBundleBatch(config.BundleName, new List<string> { assetName });
         }
 
         /// <summary>
@@ -559,370 +510,173 @@ namespace AnySilkBoss.Source.Managers
         }
 
         /// <summary>
-        /// 从外部 Bundle 加载单个资源（精确匹配资源名）
+        /// 统一按包取资源，只卸载由本次加载取得的包和附加场景。
         /// </summary>
-        private IEnumerator LoadFromExternalBundle(string assetName, string bundleName)
+        private IEnumerator LoadFromBundleBatch(string bundleName, List<string> assetNames)
         {
-            Log.Info($"[AssetManager] 从 Bundle '{bundleName}' 加载资源: {assetName}");
-
-            string bundlePath = Path.Combine(BundleRootFolder, bundleName);
-            if (!File.Exists(bundlePath))
-            {
-                Log.Error($"[AssetManager] Bundle 文件不存在: {bundlePath}");
-                yield break;
-            }
-
-            AssetBundle? bundle = AssetBundle.LoadFromFile(bundlePath);
-            if (bundle == null)
-            {
-                Log.Error($"[AssetManager] 无法加载 Bundle: {bundlePath}");
-                yield break;
-            }
-
+            var names = assetNames.Where(n => !IsAssetLoaded(n) && _loadingAssets.Add(n)).ToList();
+            if (names.Count == 0) yield break;
+            using var it = LoadBatch(bundleName, names);
             try
             {
-                var assetPaths = bundle.GetAllAssetNames();
-                foreach (var assetPath in assetPaths)
+                while (true)
                 {
-                    string currentAssetName = Path.GetFileNameWithoutExtension(assetPath);
-                    if (currentAssetName.Equals(assetName, StringComparison.OrdinalIgnoreCase))
+                    bool more;
+                    try { more = it.MoveNext(); }
+                    catch (Exception ex)
                     {
-                        var asset = bundle.LoadAsset<UnityEngine.Object>(assetPath);
-                        if (asset != null)
-                        {
-                            // 如果是 GameObject，放到 AssetPool 下
-                            if (asset is GameObject go && _assetPool != null)
-                            {
-                                // 先禁用原始 prefab，避免实例化时触发 OnEnable
-                                bool wasActive = go.activeSelf;
-                                go.SetActive(false);
-                                
-                                var copy = Instantiate(go);
-                                copy.name = assetName + " (Prefab)";
-                                
-                                // 恢复原始 prefab 状态
-                                go.SetActive(wasActive);
-                                
-                                // 禁用/销毁可能导致自毁的组件
-                                DisableAutoDestructComponents(copy);
-                                
-                                // copy 已经是禁用状态，直接设置父对象
-                                copy.transform.SetParent(_assetPool.transform);
-                                _externalAssetCache[assetName] = copy;
-                            }
-                            else
-                            {
-                                _externalAssetCache[assetName] = asset;
-                            }
-                            Log.Info($"[AssetManager] 资源 '{assetName}' 加载成功并已持久化");
-                            break;
-                        }
+                        Log.Error($"[AssetManager] {bundleName}: {ex}");
+                        yield break;
                     }
+                    if (!more) yield break;
+                    yield return it.Current;
                 }
             }
             finally
             {
-                bundle.Unload(false);
+                foreach (var name in names) _loadingAssets.Remove(name);
             }
-
-            yield return null;
         }
 
-        /// <summary>
-        /// 从场景 Bundle 加载单个对象（按路径查找）
-        /// </summary>
-        private IEnumerator LoadFromSceneBundle(string assetName, string bundleName, string objectPath)
+        private GameObject StoreCopy(GameObject source, string name)
         {
-            Log.Info($"[AssetManager] 从场景 Bundle '{bundleName}' 加载对象: {assetName} (路径: {objectPath})");
-
-            string bundlePath = Path.Combine(BundleRootFolder, bundleName);
-            if (!File.Exists(bundlePath))
-            {
-                Log.Error($"[AssetManager] 场景 Bundle 文件不存在: {bundlePath}");
-                yield break;
-            }
-
-            AssetBundle? bundle = AssetBundle.LoadFromFile(bundlePath);
-            if (bundle == null)
-            {
-                Log.Error($"[AssetManager] 无法加载场景 Bundle: {bundlePath}");
-                yield break;
-            }
-
-            // 从 bundle 路径提取场景名（如 "scenes_scenes_scenes/slab_10b.bundle" -> "slab_10b"）
-            string sceneName = Path.GetFileNameWithoutExtension(bundleName);
-
-            // 获取 bundle 中的所有场景路径，使用第一个场景路径
-            string[] scenePaths = bundle.GetAllScenePaths();
-            string sceneToLoad = sceneName;
-            if (scenePaths.Length > 0)
-            {
-                sceneToLoad = scenePaths[0];
-            }
-
-            var tempCamera = CreateTempCamera();
-
-            var loadOp = UnityEngine.SceneManagement.SceneManager.LoadSceneAsync(sceneToLoad, LoadSceneMode.Additive);
-            yield return loadOp;
-
-            // 使用场景路径获取场景
-            var scene = UnityEngine.SceneManagement.SceneManager.GetSceneByPath(sceneToLoad);
-            if (!scene.IsValid())
-            {
-                // 尝试用名称获取
-                scene = UnityEngine.SceneManagement.SceneManager.GetSceneByName(Path.GetFileNameWithoutExtension(sceneToLoad));
-            }
-
-            if (!scene.isLoaded)
-            {
-                Log.Error($"[AssetManager] 场景加载失败: {sceneToLoad}");
-                bundle.Unload(true);
-                if (tempCamera != null) Destroy(tempCamera);
-                yield break;
-            }
-
-            DisableProblematicComponents(scene);
-
-            var sourceObject = FindObjectInScene(scene, objectPath);
-            if (sourceObject != null)
-            {
-                var copy = Instantiate(sourceObject);
-                copy.name = assetName + " (Prefab)";
-                copy.SetActive(false);
-
-                if (_assetPool != null)
-                {
-                    copy.transform.SetParent(_assetPool.transform);
-                }
-
-                _externalAssetCache[assetName] = copy;
-                Log.Info($"[AssetManager] 场景对象 '{assetName}' 加载成功并已持久化");
-            }
-            else
-            {
-                Log.Error($"[AssetManager] 在场景 '{sceneName}' 中未找到对象 '{objectPath}'");
-            }
-
-            var unloadOp = UnityEngine.SceneManagement.SceneManager.UnloadSceneAsync(scene.name);
-            yield return unloadOp;
-
-            bundle.Unload(false);
-            if (tempCamera != null) Destroy(tempCamera);
+            CreateAssetPool();
+            // 挂在禁用的容器下再复制，不触发原件/副本的 OnEnable。
+            var copy = Instantiate(source, _assetPool!.transform);
+            copy.SetActive(false);
+            copy.name = name + " (Prefab)";
+            _externalAssetCache[name] = copy;
+            return copy;
         }
 
-        /// <summary>
-        /// 从同一 Bundle 批量加载资源
-        /// 自动区分精确匹配和场景路径查找
-        /// </summary>
-        private IEnumerator LoadFromBundleBatch(string bundleName, List<string> assetNames)
+        internal static string? BorrowedScenePath { get; private set; }
+
+        private static bool _previewSafe;
+
+        // Slab_10b 也有 PlayMaker Unity 2D。它的 Awake 会覆盖当前房间的静态 fsmProxy，
+        // 被卸载后所有新建的触发器和碰撞代理都可能失效。只排除本模组临时借用的场景。
+        internal static void InstallPreviewGuard(HarmonyLib.Harmony harmony)
         {
-            // 标记为正在加载
-            foreach (var name in assetNames)
+            var proxy = GameBindings.FindLoaded("PlayMakerUnity2d");
+            var awake = proxy == null ? null : HarmonyLib.AccessTools.DeclaredMethod(proxy, "Awake");
+            if (awake == null) throw new MissingMethodException("PlayMakerUnity2d", "Awake");
+            harmony.Patch(awake, prefix: new HarmonyLib.HarmonyMethod(typeof(AssetManager), nameof(AllowSceneInit)));
+            var onLoad = HarmonyLib.AccessTools.DeclaredMethod(proxy, "OnSceneLoaded",
+                new[] { typeof(Scene), typeof(LoadSceneMode) });
+            if (onLoad != null) harmony.Patch(onLoad, prefix:
+                new HarmonyLib.HarmonyMethod(typeof(AssetManager), nameof(KeepRaycastInfo)));
+            _previewSafe = true;
+
+            // 临时场景缺少原有光照依赖，也不应执行其渲染器初始化。
+            var type = GameBindings.FindLoaded("TeamCherry.SharedUtils.TintRendererGroup");
+            if (type == null) return;
+            var method = HarmonyLib.AccessTools.DeclaredMethod(type, "OnEnable");
+            if (method != null) harmony.Patch(method, prefix:
+                new HarmonyLib.HarmonyMethod(typeof(AssetManager), nameof(AllowSceneInit)));
+            var update = HarmonyLib.AccessTools.DeclaredMethod(type, "UpdateTint");
+            if (update != null) harmony.Patch(update, prefix:
+                new HarmonyLib.HarmonyMethod(typeof(AssetManager), nameof(CanUpdateTint)));
+        }
+
+        private static bool _quitting;
+        private void OnApplicationQuit() => _quitting = true;
+
+        // 仅在进程退出时，三处 Boulder Field 的网格材质会先于 NestedFadeGroup 销毁。
+        private static bool CanUpdateTint(Component __instance)
+        {
+            if (!_quitting || __instance == null || __instance.name != "Boulder Field" ||
+                __instance.gameObject.scene.name != MemoryManager.Arena) return true;
+            var parent = __instance.transform.parent;
+            return parent == null || parent.parent == null || parent.parent.name != "Rubble Fields" ||
+                parent.name is not ("Rubble Field L" or "Rubble Field M" or "Rubble Field R");
+        }
+
+        private static bool KeepRaycastInfo(Scene __0) => !IsPreview(__0);
+
+        private static bool IsPreview(Scene scene) => BorrowedScenePath != null &&
+            scene != SceneManager.GetActiveScene() &&
+            string.Equals(scene.path, BorrowedScenePath, StringComparison.OrdinalIgnoreCase);
+
+        private static bool AllowSceneInit(Component __instance) =>
+            __instance == null || !IsPreview(__instance.gameObject.scene);
+
+        private IEnumerator<object?> LoadBatch(string bundleName, List<string> names)
+        {
+            string path = Path.Combine(BundleRootFolder, bundleName);
+            string file = Path.GetFileName(bundleName);
+            var bundle = AssetBundle.GetAllLoadedAssetBundles().FirstOrDefault(b => b != null &&
+                string.Equals(Path.GetFileName(b.name), file, StringComparison.OrdinalIgnoreCase));
+            bool owned = bundle == null;
+            if (owned)
             {
-                _loadingAssets.Add(name);
+                if (!File.Exists(path)) { Log.Error($"[AssetManager] 缺少 {path}"); yield break; }
+                var load = AssetBundle.LoadFromFileAsync(path);
+                yield return load;
+                bundle = load.assetBundle;
             }
-
-            // 分类：精确匹配 vs 场景路径查找
-            var exactMatchAssets = new List<string>();
-            var scenePathAssets = new List<string>();
-
-            foreach (var assetName in assetNames)
+            if (bundle == null) { Log.Error($"[AssetManager] 无法加载 {path}"); yield break; }
+            Scene borrowed = default;
+            try
             {
-                var config = _assetConfig[assetName];
-                if (config.ObjectPath == null)
+                if (!bundle.isStreamedSceneAssetBundle)
                 {
-                    exactMatchAssets.Add(assetName);
-                }
-                else
-                {
-                    scenePathAssets.Add(assetName);
-                }
-            }
-
-            string bundlePath = Path.Combine(BundleRootFolder, bundleName);
-            if (!File.Exists(bundlePath))
-            {
-                Log.Error($"[AssetManager] Bundle 文件不存在: {bundlePath}");
-                foreach (var name in assetNames) _loadingAssets.Remove(name);
-                yield break;
-            }
-
-            AssetBundle? bundle = AssetBundle.LoadFromFile(bundlePath);
-            if (bundle == null)
-            {
-                Log.Error($"[AssetManager] 无法加载 Bundle: {bundlePath}");
-                foreach (var name in assetNames) _loadingAssets.Remove(name);
-                yield break;
-            }
-
-            // 处理精确匹配的资源
-            if (exactMatchAssets.Count > 0)
-            {
-                Log.Info($"[AssetManager] 从 Bundle '{bundleName}' 批量加载 {exactMatchAssets.Count} 个精确匹配资源...");
-
-                var bundleAssetPaths = bundle.GetAllAssetNames();
-                foreach (var assetName in exactMatchAssets)
-                {
-                    foreach (var assetPath in bundleAssetPaths)
+                    string[] assets = bundle.GetAllAssetNames();
+                    foreach (string name in names)
                     {
-                        string currentAssetName = Path.GetFileNameWithoutExtension(assetPath);
-                        if (currentAssetName.Equals(assetName, StringComparison.OrdinalIgnoreCase))
-                        {
-                            var asset = bundle.LoadAsset<UnityEngine.Object>(assetPath);
-                            if (asset != null)
-                            {
-                                if (asset is GameObject go && _assetPool != null)
-                                {
-                                    // 先禁用原始 prefab，避免实例化时触发 OnEnable
-                                    bool wasActive = go.activeSelf;
-                                    go.SetActive(false);
-                                    
-                                    var copy = Instantiate(go);
-                                    copy.name = assetName + " (Prefab)";
-                                    
-                                    // 恢复原始 prefab 状态
-                                    go.SetActive(wasActive);
-                                    
-                                    // 禁用/销毁可能导致自毁的组件
-                                    DisableAutoDestructComponents(copy);
-                                    
-                                    // copy 已经是禁用状态，直接设置父对象
-                                    copy.transform.SetParent(_assetPool.transform);
-                                    _externalAssetCache[assetName] = copy;
-                                }
-                                else
-                                {
-                                    _externalAssetCache[assetName] = asset;
-                                }
-                                Log.Info($"[AssetManager] 资源 '{assetName}' 加载成功");
-                            }
-                            break;
-                        }
+                        string match = assets.FirstOrDefault(item => string.Equals(
+                            Path.GetFileNameWithoutExtension(item), name, StringComparison.OrdinalIgnoreCase));
+                        if (match == null) { Log.Warn($"[AssetManager] {file} 缺少 {name}"); continue; }
+                        var asset = bundle.LoadAsset<UnityEngine.Object>(match);
+                        if (asset is GameObject go) DisableAutoDestructComponents(StoreCopy(go, name));
+                        else if (asset != null) _externalAssetCache[name] = asset;
                     }
-                }
-            }
-
-            // 处理场景路径查找的资源
-            if (scenePathAssets.Count > 0)
-            {
-                Log.Info($"[AssetManager] 从场景 Bundle '{bundleName}' 批量加载 {scenePathAssets.Count} 个场景对象...");
-
-                // 从 bundle 路径提取场景名
-                string sceneName = Path.GetFileNameWithoutExtension(bundleName);
-
-                // 获取 bundle 中的所有场景路径，使用第一个场景路径
-                string[] scenePaths = bundle.GetAllScenePaths();
-                string sceneToLoad = sceneName;
-                if (scenePaths.Length > 0)
-                {
-                    sceneToLoad = scenePaths[0];
+                    yield break;
                 }
 
-                var tempCamera = CreateTempCamera();
-
-                var loadOp = UnityEngine.SceneManagement.SceneManager.LoadSceneAsync(sceneToLoad, LoadSceneMode.Additive);
-                yield return loadOp;
-
-                // 使用场景路径获取场景
-                var scene = UnityEngine.SceneManagement.SceneManager.GetSceneByPath(sceneToLoad);
-                if (!scene.IsValid())
-                {
-                    // 尝试用名称获取
-                    scene = UnityEngine.SceneManagement.SceneManager.GetSceneByName(Path.GetFileNameWithoutExtension(sceneToLoad));
-                }
-
+                string scenePath = bundle.GetAllScenePaths().Single();
+                var scene = SceneManager.GetSceneByPath(scenePath);
                 if (!scene.isLoaded)
                 {
-                    Log.Error($"[AssetManager] 场景加载失败: {sceneToLoad}");
-                    if (tempCamera != null) Destroy(tempCamera);
-                }
-                else
-                {
-                    DisableProblematicComponents(scene);
-
-                    foreach (var assetName in scenePathAssets)
+                    if (!_previewSafe)
                     {
-                        var config = _assetConfig[assetName];
-                        var sourceObject = FindObjectInScene(scene, config.ObjectPath!);
-
-                        if (sourceObject == null)
-                        {
-                            Log.Error($"[AssetManager] 在场景 '{sceneName}' 中未找到对象 '{config.ObjectPath}'");
-                            continue;
-                        }
-
-                        var copy = Instantiate(sourceObject);
-                        copy.name = assetName + " (Prefab)";
-                        copy.SetActive(false);
-
-                        if (_assetPool != null)
-                        {
-                            copy.transform.SetParent(_assetPool.transform);
-                        }
-
-                        _externalAssetCache[assetName] = copy;
-                        Log.Info($"[AssetManager] 场景对象 '{assetName}' 加载成功");
+                        Log.Warn($"[AssetManager] 无法保护当前场景的 2D 事件，跳过临时加载 {scenePath}");
+                        yield break;
                     }
-
-                    var unloadOp = UnityEngine.SceneManagement.SceneManager.UnloadSceneAsync(scene.name);
-                    yield return unloadOp;
-
-                    if (tempCamera != null) Destroy(tempCamera);
+                    BorrowedScenePath = scenePath;
+                    var op = SceneManager.LoadSceneAsync(scenePath, LoadSceneMode.Additive);
+                    if (op == null) yield break;
+                    yield return op;
+                    scene = SceneManager.GetSceneByPath(scenePath);
+                    if (!scene.IsValid() || !scene.isLoaded || scene == SceneManager.GetActiveScene())
+                        yield break;
+                    borrowed = scene;
+                }
+                foreach (string name in names)
+                {
+                    var obj = FindObjectInScene(scene, _assetConfig[name].ObjectPath!);
+                    if (obj != null) StoreCopy(obj, name);
+                    else Log.Warn($"[AssetManager] {scene.name} 无法提取 {name}");
+                }
+                if (borrowed.IsValid() && borrowed.isLoaded && borrowed != SceneManager.GetActiveScene())
+                {
+                    var unload = SceneManager.UnloadSceneAsync(borrowed);
+                    borrowed = default;
+                    yield return unload;
                 }
             }
-
-            bundle.Unload(false);
-
-            // 移除加载标记
-            foreach (var name in assetNames)
+            finally
             {
-                _loadingAssets.Remove(name);
+                if (borrowed.IsValid() && borrowed.isLoaded && borrowed != SceneManager.GetActiveScene())
+                    SceneManager.UnloadSceneAsync(borrowed);
+                if (bundle == null || bundle.isStreamedSceneAssetBundle) BorrowedScenePath = null;
+                if (owned && bundle != null) bundle.Unload(false);
             }
-
-            Log.Info($"[AssetManager] Bundle '{bundleName}' 批量加载完成");
         }
         #endregion
 
         #region 辅助方法
         /// <summary>
-        /// 创建临时相机，避免附加场景中的渲染组件找不到 Camera.main
-        /// </summary>
-        private GameObject CreateTempCamera()
-        {
-            var go = new GameObject("AssetManager_TempCamera")
-            {
-                hideFlags = HideFlags.HideAndDontSave,
-                tag = "MainCamera"
-            };
-            go.AddComponent<Camera>();
-            go.AddComponent<AudioListener>();
-            return go;
-        }
-
-        /// <summary>
-        /// 静默禁用附加场景中可能导致报错的组件
-        /// </summary>
-        private void DisableProblematicComponents(Scene scene)
-        {
-            var behaviours = scene.GetRootGameObjects()
-                .SelectMany(o => o.GetComponentsInChildren<Behaviour>(true))
-                .Where(b => b != null)
-                .ToArray();
-
-            foreach (var b in behaviours)
-            {
-                string typeName = b.GetType().Name;
-                if (!b.enabled) continue;
-
-                if (typeName == "TintRendererGroup" || typeName == "CustomSceneManager")
-                {
-                    b.enabled = false;
-                }
-            }
-        }
-
-        /// <summary>
-        /// 禁用可能导致对象自动销毁/回收的组件
+        /// 复制后禁用自回收组件。
         /// 这些组件可能在 Awake/Start 时触发自毁逻辑
         /// </summary>
         private void DisableAutoDestructComponents(GameObject obj)
@@ -994,6 +748,7 @@ namespace AnySilkBoss.Source.Managers
                     Destroy(go);
                 }
                 _externalAssetCache.Remove(assetName);
+                _externalAssetsPreloaded = false;
             }
 
             Log.Info($"[AssetManager] 已清空资源缓存: {assetName}");
@@ -1023,6 +778,7 @@ namespace AnySilkBoss.Source.Managers
                 }
             }
             _externalAssetCache.Clear();
+            _externalAssetsPreloaded = false;
             _loadingAssets.Clear();
 
             Log.Info("[AssetManager] 已清空所有资源缓存");
@@ -1043,7 +799,6 @@ namespace AnySilkBoss.Source.Managers
                 _assetPool = null;
             }
 
-            _initialized = false;
             Log.Info("[AssetManager] 所有资源已卸载");
         }
 

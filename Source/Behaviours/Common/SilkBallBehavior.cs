@@ -53,7 +53,11 @@ namespace AnySilkBoss.Source.Behaviours.Common
         private bool isProtected = false;         // 是否处于保护时间内（不会因碰到英雄或墙壁消失）
         private float _protectionTimer = 0f;      // 保护时间计时器（替代协程）
         public bool canBeAbsorbed = false;        // 是否可以被大丝球吸收（仅吸收阶段的小丝球为true）
-        private bool _delayDamageActivation = true;
+        private float _armIn;
+        private bool _hasCustomTarget;
+        private readonly FsmFloat _lifetime = new FsmFloat(6f);
+        internal int Generation { get; private set; }
+        internal bool IsCurrent(int generation) => isActive && generation == Generation;
         public bool triggerBlastOnDestroy = false; // 是否在销毁时触发 Blast 攻击
         public bool canBeClearedByAttack = true;  // 是否可被玩家攻击清除（Reaper 护符功能）
 
@@ -118,8 +122,54 @@ namespace AnySilkBoss.Source.Behaviours.Common
             GetComponentReferences();
         }
 
+        internal bool Release(int generation)
+        {
+            if (!IsCurrent(generation) || controlFSM == null) return false;
+            if (controlFSM.ActiveStateName == "Chase Hero") return true;
+            if (!isPrepared || controlFSM.ActiveStateName != "Prepare") return false;
+            _lifetime.Value = chaseTime;
+            controlFSM.SetState("Chase Hero");
+            if (controlFSM.ActiveStateName != "Chase Hero") return false;
+            isPrepared = false;
+            if (!isChasing) StartChase();
+            return true;
+        }
+
+        private Transform? RefreshTarget()
+        {
+            var current = MemoryManager.GetCurrentHeroGameObject();
+            playerTransform = current != null ? current.transform : null;
+            var target = _hasCustomTarget ? customTarget : playerTransform;
+            if (targetGameObjectVar != null) targetGameObjectVar.Value = target != null ? target.gameObject : null;
+            return target;
+        }
+
+        // 由刚体更新独占追踪。短暂穿过目标、英雄替换或目标暂时不可用都不会终止后续的加速度。
+        private void FixedUpdate()
+        {
+            if (!isActive || !isChasing || isInOrbitalMode || isInReverseAccelMode || acceleration <= 0f ||
+                rb2d == null || controlFSM == null || controlFSM.ActiveStateName != "Chase Hero") return;
+            var target = RefreshTarget();
+            if (target == null || !target.gameObject.activeInHierarchy)
+            {
+                if (_hasCustomTarget) RecycleToPool();
+                return;
+            }
+            Vector2 delta = (Vector2)target.position - rb2d.position;
+            rb2d.linearVelocity = Vector2.ClampMagnitude(rb2d.linearVelocity +
+                delta.normalized * (acceleration * Time.fixedDeltaTime), maxSpeed);
+        }
+
         private void Update()
         {
+            if (!isActive) return;
+            if (_armIn > 0f && controlFSM != null)
+            {
+                _armIn -= Time.deltaTime;
+                if (_armIn <= 0f && damageHero != null &&
+                    controlFSM.ActiveStateName is "Prepare" or "Chase Hero" or "Has Gravity" or "Reverse Acceleration")
+                    damageHero.enabled = true;
+            }
             // 处理保护时间计时（替代协程）
             if (_protectionTimer > 0f)
             {
@@ -349,9 +399,6 @@ namespace AnySilkBoss.Source.Behaviours.Common
             // 添加并永久启用碰撞转发器
             SetupCollisionForwarder();
 
-            // 添加 EventRegister 组件（用于全局事件广播）
-            SetupEventRegisters();
-
             // 确保初始状态正确
             isActive = false;
             _isAvailable = true;
@@ -401,62 +448,6 @@ namespace AnySilkBoss.Source.Behaviours.Common
         }
 
         /// <summary>
-        /// 设置 EventRegister 组件，用于响应全局事件广播
-        /// 只添加 SILK BALL RELEASE 事件注册器
-        /// ATTACK CLEAR 通过 SilkBallManager.RecycleAllActiveSilkBalls() 处理
-        /// </summary>
-        private void SetupEventRegisters()
-        {
-            // 添加 SILK BALL RELEASE 事件注册器
-            // 该事件会被转发给 controlFSM，FSM 状态决定是否响应
-            // Idle 状态不响应（没有对应转换），Prepare 状态才响应
-            // 这样可以确保池内的丝球不会被意外释放
-            var existingRegisters = gameObject.GetComponents<EventRegister>();
-            EventRegister? releaseRegister = null;
-
-            // 查找是否已有 SILK BALL RELEASE 的注册器
-            foreach (var reg in existingRegisters)
-            {
-                if (reg.SubscribedEvent == "SILK BALL RELEASE")
-                {
-                    releaseRegister = reg;
-                    break;
-                }
-            }
-
-            // 如果没有，创建新的
-            if (releaseRegister == null)
-            {
-                releaseRegister = gameObject.AddComponent<EventRegister>();
-            }
-
-            // 通过反射设置私有字段
-            SetEventRegisterFields(releaseRegister, "SILK BALL RELEASE", controlFSM);
-        }
-
-        /// <summary>
-        /// 通过反射设置 EventRegister 的私有字段
-        /// </summary>
-        private void SetEventRegisterFields(EventRegister register, string eventName, PlayMakerFSM? targetFsm)
-        {
-            var type = register.GetType();
-            var subscribedEventField = type.GetField("subscribedEvent", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance);
-            var targetFsmField = type.GetField("targetFsm", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance);
-
-            if (subscribedEventField != null)
-            {
-                subscribedEventField.SetValue(register, eventName);
-            }
-            if (targetFsmField != null)
-            {
-                targetFsmField.SetValue(register, targetFsm);
-            }
-
-            // 调用 SwitchEvent 来更新 hash 和注册
-            register.SubscribedEvent = eventName;
-        }
-
-        /// <summary>
         /// 准备丝球（每次从池中取出时调用）
         /// </summary>
         public void PrepareForUse(Vector3 spawnPosition, float acceleration = 30f, float maxSpeed = 20f, float chaseTime = 6f, float scale = 1f, bool enableRotation = true, Transform? customTarget = null, bool ignoreWall = false, bool delayDamageActivation = true, bool canBeClearedByAttack = true)
@@ -478,7 +469,11 @@ namespace AnySilkBoss.Source.Behaviours.Common
             this.enableRotation = enableRotation;
             this.customTarget = customTarget;
             this.ignoreWallCollision = ignoreWall;
-            _delayDamageActivation = delayDamageActivation;
+            Generation++;
+            _hasCustomTarget = customTarget != null;
+            _lifetime.Value = chaseTime;
+            _armIn = delayDamageActivation ? 0.15f : 0f;
+            RefreshTarget();
 
             // 应用缩放
             ApplyScale();
@@ -492,25 +487,18 @@ namespace AnySilkBoss.Source.Behaviours.Common
             // 标记为不可用（正在使用中）
             _isAvailable = false;
             isActive = true;
+            enabled = true;
+            if (rb2d != null) rb2d.simulated = true;
 
             // 穿墙丝球：设置 MeshRenderer 的 sortingOrder 让其显示在墙体前面
             UpdateRenderOrder(ignoreWall);
 
-            // ⚠️ 关键修复：如果不需要延迟激活伤害，立即启用 DamageHero
-            if (!_delayDamageActivation && damageHero != null)
-            {
-                damageHero.enabled = true;
-            }
-
-            // ⚠️ 确保FSM已经初始化并处于Idle状态
+            if (damageHero != null) damageHero.enabled = _armIn <= 0f;
+            // 新建和池内对象走相同的入口。不要在 FSM 切换状态时连发两个事件。
             if (controlFSM != null)
             {
-                // 如果FSM还在Init状态，强制切换到Idle
-                if (controlFSM.Fsm.ActiveStateName == "Init")
-                {
-                    controlFSM.Fsm.SetState("Idle");
-                }
-                controlFSM.SendEvent("PREPARE");
+                controlFSM.SetState("Prepare");
+                isPrepared = controlFSM.ActiveStateName == "Prepare";
             }
         }
 
@@ -556,10 +544,14 @@ namespace AnySilkBoss.Source.Behaviours.Common
         /// </summary>
         public void SendFsmEvent(string eventName)
         {
-            if (controlFSM != null)
+            if (controlFSM == null || !isActive) return;
+            if (eventName == "SILK BALL RELEASE")
             {
-                controlFSM.SendEvent(eventName);
+                Release(Generation);
+                return;
             }
+            if (eventName == "HAS_GRAVITY" || eventName == "REVERSE_ACCEL") isPrepared = false;
+            controlFSM.SendEvent(eventName);
         }
         #endregion
 
@@ -571,6 +563,7 @@ namespace AnySilkBoss.Source.Behaviours.Common
             isChasing = false;
             isPrepared = false;
             isProtected = false;
+            _protectionTimer = 0f;
             canBeAbsorbed = false;
             triggerBlastOnDestroy = false;
             canBeClearedByAttack = true;  // 重置为默认可被攻击清除
@@ -738,6 +731,7 @@ namespace AnySilkBoss.Source.Behaviours.Common
             // Has Gravity 状态转换
             hasGravityState.Transitions = new FsmTransition[]
             {
+                FsmStateBuilder.CreateFinishedTransition(disappearState),
                 FsmStateBuilder.CreateTransition(hitWallEvent!, disperseState),
                 FsmStateBuilder.CreateTransition(hitHeroEvent!, hitHeroDisperseState)
             };
@@ -751,21 +745,15 @@ namespace AnySilkBoss.Source.Behaviours.Common
             };
 
             // 初始化 FSM 数据
+            controlFSM.Fsm.StartState = initState.Name;
             controlFSM.Fsm.InitData();
 
             controlFSM.Fsm.HandleFixedUpdate = true;
             controlFSM.AddEventHandlerComponents();
 
-            // 确保 Started 标记为 true
-            var fsmType = controlFSM.Fsm.GetType();
-            var startedField = fsmType.GetField("started", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance);
-            if (startedField != null)
-            {
-                startedField.SetValue(controlFSM.Fsm, true);
-            }
-
-            // 立即设置初始状态
-            controlFSM.Fsm.SetState(initState.Name);
+            if (!controlFSM.Fsm.Started) controlFSM.Fsm.Start();
+            // 动态添加的 PlayMakerFSM 可能已经持有默认 State 1，即使 StartState 已修改。
+            if (controlFSM.ActiveStateName != initState.Name) controlFSM.SetState(initState.Name);
         }
 
         #region FSM 变量注册
@@ -855,15 +843,6 @@ namespace AnySilkBoss.Source.Behaviours.Common
                 });
             }
 
-            // 4. 【关键】延迟 0.15s 后启用 DamageHero 组件
-            actions.Add(new EnableBehaviourDelay
-            {
-                behaviour = damageHeroComponentVar,
-                enable = new FsmBool(true),
-                delay = new FsmFloat(0.15f),
-                resetOnExit = false
-            });
-
             // 5. 设置 Ready = true（准备完成）
             actions.Add(new SetBoolValue
             {
@@ -914,33 +893,14 @@ namespace AnySilkBoss.Source.Behaviours.Common
                 methodName = new FsmString("StartChase") { Value = "StartChase" },
                 parameters = new FsmVar[0]
             };
-            var enableDamage = new EnableBehaviourDelay
-            {
-                behaviour = damageHeroComponentVar,
-                enable = new FsmBool(true),
-                delay = new FsmFloat(0.15f),
-                resetOnExit = false
-            };
-            // 使用通用的 ChaseTargetAction
-            var chaseAction = new ChaseTargetAction
-            {
-                targetGameObject = targetGameObjectVar,
-                acceleration = accelerationVar ?? new FsmFloat { Value = acceleration },
-                maxSpeed = maxSpeedVar ?? new FsmFloat { Value = maxSpeed },
-                useRigidbody = new FsmBool { Value = true },
-                chaseTime = new FsmFloat { Value = 0f },
-                reachDistance = new FsmFloat { Value = 0.1f }
-            };
-
-            // 超时等待
             var waitAction = new Wait
             {
-                time = new FsmFloat(chaseTime),
+                time = _lifetime,
                 finishEvent = FsmEvent.Finished
             };
 
             // 攻击检测已移至 HandleCollision 方法中统一处理
-            chaseState.Actions = new FsmStateAction[] { startChaseAction, enableDamage, chaseAction, waitAction };
+            chaseState.Actions = new FsmStateAction[] { startChaseAction, waitAction };
         }
 
         private void AddDisperseActions(FsmState disperseState)
@@ -1317,34 +1277,8 @@ namespace AnySilkBoss.Source.Behaviours.Common
         public void StartChase()
         {
             isChasing = true;
-
-            // 设置追踪目标：优先使用 customTarget，否则使用玩家
-            GameObject? target = null;
-            if (customTarget != null && customTarget)
-            {
-                target = customTarget.gameObject;
-            }
-            else
-            {
-                if (heroGameObjectVar != null && heroGameObjectVar.Value != null && heroGameObjectVar.Value)
-                {
-                    target = heroGameObjectVar.Value;
-                }
-                else if (playerTransform != null && playerTransform)
-                {
-                    target = playerTransform.gameObject;
-                }
-                else
-                {
-                    Log.Warn("[SilkBallBehavior] StartChase: 玩家引用为空，无法追踪");
-                }
-            }
-
-            // 更新 FSM 变量
-            if (targetGameObjectVar != null && target != null)
-            {
-                targetGameObjectVar.Value = target;
-            }
+            isPrepared = false;
+            RefreshTarget();
         }
 
         /// <summary>
@@ -1382,6 +1316,7 @@ namespace AnySilkBoss.Source.Behaviours.Common
             isChasing = false;
             isPrepared = false;
             isProtected = false;
+            _protectionTimer = 0f;
             canBeAbsorbed = false;
             triggerBlastOnDestroy = false;
             isInReverseAccelMode = false;
@@ -1406,6 +1341,8 @@ namespace AnySilkBoss.Source.Behaviours.Common
 
             // 清空自定义目标
             customTarget = null;
+            _armIn = 0f;
+            if (targetGameObjectVar != null) targetGameObjectVar.Value = null;
             
             // 隐藏所有子物体
             if (spriteSilk != null)
@@ -1434,6 +1371,9 @@ namespace AnySilkBoss.Source.Behaviours.Common
             {
                 controlFSM.Fsm.SetState("Idle");
             }
+            // 保留 PlayMaker 实例和已绑定的变量。闲置球不参与物理，也不接收 Update/FixedUpdate。
+            if (rb2d != null) rb2d.simulated = false;
+            enabled = false;
         }
 
         /// <summary>
@@ -1684,7 +1624,7 @@ namespace AnySilkBoss.Source.Behaviours.Common
 
             if (otherObject.layer == heroBoxLayer)
             {
-                if (isProtected)
+                if (isProtected || damageHero == null || !damageHero.enabled)
                 {
                     return;
                 }
@@ -1738,6 +1678,12 @@ namespace AnySilkBoss.Source.Behaviours.Common
             {
                 parent.HandleCollision(other.gameObject);
             }
+        }
+
+        private void OnTriggerStay2D(Collider2D other)
+        {
+            if (parent != null && other.gameObject.layer == LayerMask.NameToLayer("Hero Box"))
+                parent.HandleCollision(other.gameObject);
         }
 
         private void OnCollisionEnter2D(Collision2D collision)

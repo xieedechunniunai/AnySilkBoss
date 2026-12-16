@@ -3,6 +3,9 @@
 ###############################################################################
 * text=auto
 
+# GZip-compressed RGBA regions. Never rewrite line endings during checkout.
+Assets/Rocks/*.bytes binary
+
 ###############################################################################
 # Set default behavior for command prompt diff.
 #

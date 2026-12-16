@@ -59,16 +59,8 @@ namespace AnySilkBoss.Source.Behaviours.Memory
                 bools.Add(p6WebAttack);
                 _attackControlFsm.FsmVariables.BoolVariables = bools.ToArray();
             }
-            _laceSlashObj = _attackControlFsm.FsmVariables.FindFsmGameObject("Lace Slash Obj");
-            if (_laceSlashObj == null || _laceSlashObj.Value == null)
-            {
-                _laceSlashObj = new FsmGameObject("Lace Slash Obj") { Value = laceCircleSlash };
-                var objects = _attackControlFsm.FsmVariables.GameObjectVariables.ToList();
-                objects.Add(_laceSlashObj);
-                _attackControlFsm.FsmVariables.GameObjectVariables = objects.ToArray();
-            }
             _spikeFloorsX = _attackControlFsm.FsmVariables.FindFsmGameObject("Spike Floors X");
-            if (_spikeFloorsX == null || _spikeFloorsX.Value == null)
+            if (_spikeFloorsX == null)
             {
                 _spikeFloorsX = new FsmGameObject("Spike Floors X") { Value = null };
                 var objects = _attackControlFsm.FsmVariables.GameObjectVariables.ToList();

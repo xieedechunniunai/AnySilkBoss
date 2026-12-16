@@ -98,7 +98,6 @@ internal partial class MemoryBossBehavior : MonoBehaviour
         CleanupAllSilkBallsOnDestroy();
     }
 
-    private string _lastStateName = "";
 
     /// <summary>
     /// 延迟初始化
@@ -548,7 +547,7 @@ internal partial class MemoryBossBehavior : MonoBehaviour
         state.Actions = actions.ToArray();
     }
 
-    private void AddPinArrayRoarDoneActions(FsmState state, FsmState nextState)
+    private void AddPinArrayRoarDoneActions(FsmState state, FsmState? nextState)
     {
         var actions = new List<FsmStateAction>();
 
@@ -588,6 +587,7 @@ internal partial class MemoryBossBehavior : MonoBehaviour
         actions.Add(new Tk2dPlayAnimation
         {
             gameObject = new FsmOwnerDefault { OwnerOption = OwnerDefaultOption.UseOwner },
+            animLibName = new FsmString { Value = string.Empty },
             clipName = new FsmString("Idle") { Value = "Idle" }
         });
 
@@ -844,20 +844,27 @@ internal partial class MemoryBossBehavior : MonoBehaviour
             return;
         }
 
-        // 1. StartRoarEmitter（复制原版，stunHero = true 让原版Roar机制处理玩家硬控）
+        // 1. StartRoarEmitter（沿用原版战吼表现）
         var climbRoarEmitter = new StartRoarEmitter
         {
             Fsm = _bossControlFsm.Fsm,
             spawnPoint = originalEmitter.spawnPoint,
-            delay = originalEmitter.delay,
-            stunHero = new FsmBool(true) { Value = true },  // 让原版Roar机制处理玩家硬控
+            // 先由原版战吼打断正在进行的技能，再由过场接管。两者在同一帧发生。
+            delay = new FsmFloat(0f),
+            stunHero = new FsmBool(true),
             roarBurst = originalEmitter.roarBurst,
             isSmall = originalEmitter.isSmall,
             noVisualEffect = originalEmitter.noVisualEffect,
-            forceThroughBind = originalEmitter.forceThroughBind,
-            stopOnExit = originalEmitter.stopOnExit
+            forceThroughBind = new FsmBool(true),
+            stopOnExit = true
         };
         actions.Add(climbRoarEmitter);
+        actions.Add(new CallMethod
+        {
+            behaviour = new FsmObject { Value = this },
+            methodName = new FsmString { Value = nameof(TakeOverClimbRoar) },
+            parameters = Array.Empty<FsmVar>()
+        });
 
         // 2. Tk2dWatchAnimationEvents（监听动画完成事件）
         var climbWatchAnim = new Tk2dWatchAnimationEvents
@@ -889,6 +896,8 @@ internal partial class MemoryBossBehavior : MonoBehaviour
         climbRoarState.Actions = actions.ToArray();
         Log.Info($"Climb Roar 状态添加了 {actions.Count} 个 Actions（含 {audioEvents.Count} 个音效）");
     }
+
+    public void TakeOverClimbRoar() => GetComponent<MemoryPhaseControlBehavior>()?.BeginClimbLock();
 
     /// <summary>
     /// 添加 Climb Roar End 动作（发送IDLE给Silk_Hair，等待）
@@ -970,23 +979,21 @@ internal partial class MemoryBossBehavior : MonoBehaviour
         actions.Add(new Tk2dPlayAnimation
         {
             gameObject = new FsmOwnerDefault { OwnerOption = OwnerDefaultOption.UseOwner },
+            animLibName = new FsmString { Value = string.Empty },
             clipName = new FsmString("Idle") { Value = "Idle" }
         });
 
-        // 3. 延迟发送 BLADES RETURN
-        // Finger Blade 的 Stagger 流程需要约 3.5 秒才能到达 Stagger Finish 状态
-        actions.Add(new SendEventToRegisterDelay
+        actions.Add(new CallMethod
         {
-            delay = new FsmFloat(3.5f),
-            EventName = new FsmString("BLADES RETURN") { Value = "BLADES RETURN" }
-        });
-        actions.Add(new SendEventToRegisterDelay
-        {
-            delay = new FsmFloat(4.5f),
-            EventName = new FsmString("BLADES RETURN") { Value = "BLADES RETURN" }
+            behaviour = new FsmObject { Value = this },
+            methodName = new FsmString { Value = nameof(SendBladesReturnDelayed) },
+            parameters = Array.Empty<FsmVar>()
         });
         roarDoneState.Actions = actions.ToArray();
     }
+
+    public void SendBladesReturnDelayed() =>
+        GetComponent<MemoryPhaseControlBehavior>()?.SendBladesReturnDelay();
 
     /// <summary>
     /// 添加 Climb Roar 转换
@@ -1062,10 +1069,14 @@ internal partial class MemoryBossBehavior : MonoBehaviour
         Vector3 playerPos = hero.transform.position;
 
         // 漫游边界 - 调整为玩家上方12-22单位
-        float minX = 25f;
-        float maxX = 55f;
-        float minY = playerPos.y + 12f;  // 玩家上方12单位
-        float maxY = 145f;                // 房间顶部
+        // 原版 ConstrainPosition 会在 LateUpdate 把越界的 Boss 拉回，选点必须取可达范围。
+        var limit = GetComponent<ConstrainPosition>();
+        bool bounded = limit != null && limit.isActiveAndEnabled && limit.constrainX &&
+            !limit.localSpace && limit.xMin <= limit.xMax;
+        float minX = bounded ? limit!.xMin : 25f;
+        float maxX = bounded ? limit!.xMax : 55f;
+        float maxY = 145f;
+        float minY = Mathf.Min(playerPos.y + 12f, maxY);
 
         // 随机选择目标（玩家上方附近）
         float targetX = Mathf.Clamp(
@@ -1090,6 +1101,8 @@ internal partial class MemoryBossBehavior : MonoBehaviour
     public void SelectRoamAnimation()
     {
         var bossPos = transform.position;
+        // 在选点等待结束后，按实际起点限制本段距离，给动画位移与 3 秒超时留出余量。
+        _currentRoamTarget = Vector3.MoveTowards(bossPos, _currentRoamTarget, 9f * 2.95f);
         bool movingForward = _currentRoamTarget.x > bossPos.x;
 
         var tk2dAnimator = GetComponent<tk2dSpriteAnimator>();
@@ -1125,9 +1138,7 @@ internal partial class MemoryBossBehavior : MonoBehaviour
             }
             return;
         }
-        float moveSpeed = 9f;  // 爬升漫游速度（提升50%: 6f -> 9f）
-        Vector3 direction = (_currentRoamTarget - currentPos).normalized;
-        transform.position += direction * moveSpeed * Time.deltaTime;
+        transform.position = Vector3.MoveTowards(currentPos, _currentRoamTarget, 9f * Time.deltaTime);
     }
 
     /// <summary>

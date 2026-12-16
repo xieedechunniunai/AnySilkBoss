@@ -16,6 +16,7 @@ namespace AnySilkBoss.Source.Behaviours.Memory
             var specialAttackVar = _attackControlFsm?.FsmVariables.FindFsmBool("Special Attack");
             bool isPhase2 = specialAttackVar != null && specialAttackVar.Value;
 
+            _expectedRingCount = isPhase2 ? 9 : 8;
             if (isPhase2)
             {
                 yield return SummonPhase2DoubleSilkBalls();
@@ -50,7 +51,7 @@ namespace AnySilkBoss.Source.Behaviours.Memory
                 var behavior = _silkBallManager?.SpawnSilkBall(spawnPosition, 30f, 25f, 8f, 1f, true);
                 if (behavior != null)
                 {
-                    _activeSilkBalls.Add(behavior.gameObject);
+                    _activeSilkBalls.Add(behavior);
                     Log.Info($"召唤第 {i + 1} 个丝球（{angle}°）");
                 }
 
@@ -94,7 +95,7 @@ namespace AnySilkBoss.Source.Behaviours.Memory
                 var innerBehavior = _silkBallManager?.SpawnSilkBall(innerSpawnPosition, 30f, 25f, 8f, 1f, true);
                 if (innerBehavior != null)
                 {
-                    _activeSilkBalls.Add(innerBehavior.gameObject);
+                    _activeSilkBalls.Add(innerBehavior);
                     Log.Info($"召唤内圈丝球 {i + 1}/6（{innerAngle}°）");
                 }
 
@@ -113,7 +114,7 @@ namespace AnySilkBoss.Source.Behaviours.Memory
                     var outerBehavior = _silkBallManager?.SpawnSilkBall(outerSpawnPosition, 15f, 25f, outerChaseTime, outerScale, true);
                     if (outerBehavior != null)
                     {
-                        _activeSilkBalls.Add(outerBehavior.gameObject);
+                        _activeSilkBalls.Add(outerBehavior);
                         outerBehavior.StartProtectionTime(2.5f);
                         Log.Info($"召唤外圈丝球 {outerIndex + 1}/3（{outerAngle}°，{outerScale}x大小，{outerChaseTime}s，{(spawnOuterOnRight ? "右侧" : "左侧")}）");
                     }
@@ -137,9 +138,20 @@ namespace AnySilkBoss.Source.Behaviours.Memory
             return hero.transform.position.x <= bossPosition.x;
         }
 
+        private int _expectedRingCount;
+        private Coroutine? _ringRelease;
+
+        private void CancelRingRelease()
+        {
+            if (_ringRelease != null) StopCoroutine(_ringRelease);
+            _ringRelease = null;
+            _activeSilkBalls.Clear();
+        }
+
         public void StartSilkBallSummonAtHighPoint()
         {
             Log.Info("供FSM调用：开始在高点召唤丝球");
+            CancelRingRelease();
             if (_silkBallSummonCoroutine != null)
             {
                 StopCoroutine(_silkBallSummonCoroutine);
@@ -149,12 +161,17 @@ namespace AnySilkBoss.Source.Behaviours.Memory
 
         public void ReleaseSilkBalls()
         {
-            StartCoroutine(ReleaseSilkBallsCoroutine());
+            if (_ringRelease == null) _ringRelease = StartCoroutine(ReleaseSilkBallsCoroutine());
         }
 
         private IEnumerator ReleaseSilkBallsCoroutine()
         {
             yield return new WaitForSeconds(0.82f);
+            // 低帧率或顿帧时，最后几颗可能仍在生成。
+            if (_silkBallSummonCoroutine != null) yield return _silkBallSummonCoroutine;
+            _silkBallSummonCoroutine = null;
+            _ringRelease = null;
+            _activeSilkBalls.ReleaseAll("Cast", _expectedRingCount);
 
             Log.Info("=== 准备释放丝球 ===");
 
@@ -167,11 +184,6 @@ namespace AnySilkBoss.Source.Behaviours.Memory
             {
                 _cachedPlayRoarAudio.OnEnter();
             }
-
-            Log.Info("=== 广播 SILK BALL RELEASE 事件，释放所有已准备的丝球 ===");
-            EventRegister.SendEvent("SILK BALL RELEASE");
-
-            _activeSilkBalls.Clear();
 
             yield return new WaitForSeconds(0.2f);
             if (_cachedRoarEmitter != null)

@@ -11,6 +11,32 @@ namespace AnySilkBoss.Source.Behaviours.Normal
 {
     internal partial class AttackControlBehavior
     {
+        private readonly List<Coroutine> _climbAttacks = new();
+
+        private bool _climbing;
+
+        internal void BeginClimbAttacks() => _climbing = true;
+
+        private void RunClimbAttack(IEnumerator routine)
+        {
+            if (!_climbing) return;
+            var running = StartCoroutine(routine);
+            if (running != null) _climbAttacks.Add(running);
+        }
+
+        internal void StopClimbAttacks()
+        {
+            if (!_climbing) return;
+            _climbing = false;
+            foreach (var attack in _climbAttacks)
+                if (attack != null) StopCoroutine(attack);
+            _climbAttacks.Clear();
+            // 两只手的分批发射运行在各自的组件上，结束爬升时也要停止。
+            if (handLBehavior != null) handLBehavior.StopAllCoroutines();
+            if (handRBehavior != null) handRBehavior.StopAllCoroutines();
+            _silkBallManager?.RecycleAllActiveSilkBalls();
+            Managers.MemoryManager.Instance?.GetComponent<Managers.SingleWebManager>()?.ClearPool();
+        }
         #region 爬升阶段攻击系统
         private void CreateClimbPhaseAttackStates()
         {
@@ -200,7 +226,7 @@ namespace AnySilkBoss.Source.Behaviours.Normal
         public void ExecuteClimbNeedleAttack()
         {
             Log.Info("执行爬升阶段针攻击（随机Hand）");
-            StartCoroutine(ClimbNeedleAttackCoroutine());
+            RunClimbAttack(ClimbNeedleAttackCoroutine());
         }
 
         private IEnumerator ClimbNeedleAttackCoroutine()
@@ -228,7 +254,7 @@ namespace AnySilkBoss.Source.Behaviours.Normal
         public void ExecuteClimbWebAttack()
         {
             Log.Info("执行爬升阶段网攻击（双网旋转）");
-            StartCoroutine(ClimbWebAttackCoroutine());
+            RunClimbAttack(ClimbWebAttackCoroutine());
         }
 
         private IEnumerator ClimbWebAttackCoroutine()
@@ -280,7 +306,7 @@ namespace AnySilkBoss.Source.Behaviours.Normal
         public void ExecuteClimbSilkBallAttack()
         {
             Log.Info("执行爬升阶段丝球攻击（四角生成）");
-            StartCoroutine(ClimbSilkBallAttackCoroutine());
+            RunClimbAttack(ClimbSilkBallAttackCoroutine());
         }
 
         private IEnumerator ClimbSilkBallAttackCoroutine()
@@ -308,7 +334,7 @@ namespace AnySilkBoss.Source.Behaviours.Normal
                 playerPos + new Vector3(offset, offset, 0f),
                 playerPos + new Vector3(offset, -offset, 0f)
             };
-            var ballObjects = new List<GameObject>();
+            var ballObjects = new Common.SilkBallBatch();
             foreach (var pos in positions)
             {
                 var behavior = _silkBallManager.SpawnSilkBall(
@@ -320,12 +346,12 @@ namespace AnySilkBoss.Source.Behaviours.Normal
                     enableRotation: true,
                     ignoreWall:true
                 );
+                ballObjects.Add(behavior);
             }
 
             yield return new WaitForSeconds(0.6f);
 
-            Log.Info("=== 广播 SILK BALL RELEASE 事件，释放爬升阶段丝球 ===");
-            EventRegister.SendEvent("SILK BALL RELEASE");
+            ballObjects.ReleaseAll("Climb", positions.Length);
 
             yield return new WaitForSeconds(1f);
         }

@@ -23,7 +23,7 @@
         <!--These properties will control the generated PluginInfo. Version is also used by various parts of the build system.-->
         <BepInExPluginGuid>AnySilkBoss</BepInExPluginGuid>
         <BepInExPluginName>AnySilkBoss</BepInExPluginName>
-        <Version>0.2.1</Version>
+        <Version>0.3.0</Version>
     </PropertyGroup>
 
     <ItemGroup>
@@ -35,33 +35,41 @@
     </ItemGroup>
 
     <ItemGroup>
-        <EmbeddedResource Include="Assets\*.png"/>
-        <EmbeddedResource Include="Assets\*.dat"/>
+        <EmbeddedResource Include="Assets\Rocks\Silk_Boulders_*.bytes"/>
+        <EmbeddedResource Include="Assets\Audio\H191-09 SILK A.ogg" Condition="Exists('Assets/Audio/H191-09 SILK A.ogg')"/>
+        <EmbeddedResource Include="Assets\Audio\H191-14 SILK B.ogg" Condition="Exists('Assets/Audio/H191-14 SILK B.ogg')"/>
     </ItemGroup>
 
-    <!-- FLAC 音频文件由 SDK 自动包含为嵌入资源 -->
-
-    <ItemGroup>
-        <Binaries Include="$(TargetPath)"/>
-        <Binaries Include="$(TargetDir)/$(TargetName).pdb"/>
-    </ItemGroup>
 
     <Target Condition="'$(Configuration)|$(Platform)' == 'Debug|AnyCPU' And '$(SilksongFolder)' != ''" Name="CopyAndLaunchGame" AfterTargets="Build">
-        <Copy SourceFiles="@(Binaries)" DestinationFolder="$(SilksongFolder)/BepInEx/plugins/$(TargetName)"/>
+        <Copy SourceFiles="$(TargetPath);$(TargetDir)$(TargetName).pdb" DestinationFolder="$(SilksongFolder)/BepInEx/plugins/$(TargetName)"/>
 
         <Exec Command="steam -applaunch 1030300"/>
     </Target>
 
-    <Target Condition="'$(Configuration)|$(Platform)' == 'Release|AnyCPU'" Name="PackageMod" AfterTargets="Build">
+    <Target Condition="'$(Configuration)' == 'Release'" Name="PackageMod" AfterTargets="Build">
         <PropertyGroup>
             <ExportFolder>bin/Publish</ExportFolder>
+            <ThunderstoreDir>$(IntermediateOutputPath)archive</ThunderstoreDir>
+            <NexusDir>$(IntermediateOutputPath)nexus</NexusDir>
+            <PackageName>$(TargetName)-$(Version)</PackageName>
         </PropertyGroup>
 
-        <!-- Create Release package -->
-        <RemoveDir Directories="$(IntermediateOutputPath)/archive"/>
+        <!-- 两站共用同一份插件和玩家说明。调试符号留在本地构建目录。 -->
+        <RemoveDir Directories="$(ThunderstoreDir);$(NexusDir)"/>
         <MakeDir Directories="$(ExportFolder)"/>
-        <Copy SourceFiles="@(Binaries)" DestinationFolder="$(IntermediateOutputPath)/archive"/>
-        <ZipDirectory SourceDirectory="$(IntermediateOutputPath)/archive" DestinationFile="$(ExportFolder)/$(TargetName).zip" Overwrite="True"/>
+        <Copy SourceFiles="$(TargetPath);CHANGELOG.md;LICENSE.md" DestinationFolder="$(NexusDir)/$(TargetName)"/>
+        <Copy SourceFiles="docs/README.player.md" DestinationFiles="$(NexusDir)/$(TargetName)/README.md"/>
+
+        <!-- Thunderstore 要求清单、图标和 README 直接放在 ZIP 根目录。 -->
+        <ItemGroup>
+            <PlayerFiles Include="$(NexusDir)/$(TargetName)/*"/>
+        </ItemGroup>
+        <Copy SourceFiles="@(PlayerFiles);manifest.json;icon.png" DestinationFolder="$(ThunderstoreDir)"/>
+        <ZipDirectory SourceDirectory="$(ThunderstoreDir)" DestinationFile="$(ExportFolder)/$(PackageName)-Thunderstore.zip" Overwrite="True"/>
+
+        <!-- Nexus 的文件夹可直接解压至 BepInEx/plugins，保留插件自己的目录。 -->
+        <ZipDirectory SourceDirectory="$(NexusDir)" DestinationFile="$(ExportFolder)/$(PackageName)-NexusMods.zip" Overwrite="True"/>
 
     </Target>
 </Project>

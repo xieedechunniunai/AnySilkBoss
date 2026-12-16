@@ -18,6 +18,7 @@ namespace AnySilkBoss.Source.Behaviours.Normal
         /// </summary>
         private void CreateSilkBallAttackStates()
         {
+            if (_attackControlFsm == null) return;
             // 创建所有状态（静态版本 + 移动版本）
             _silkBallPrepareState = CreateSilkBallPrepareState();
             _silkBallRingPrepareState = CreateSilkBallRingPrepareState();

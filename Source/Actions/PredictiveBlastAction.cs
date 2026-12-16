@@ -17,31 +17,31 @@ namespace AnySilkBoss.Source.Actions
     {
         #region 参数配置
         [HutongGames.PlayMaker.Tooltip("预测时间（秒），玩家在这个时间后会到达的位置")]
-        public FsmFloat predictionTime;
+        public FsmFloat predictionTime = 0.5f;
 
         [HutongGames.PlayMaker.Tooltip("预测位置的随机偏移范围")]
-        public FsmFloat positionRandomOffset;
+        public FsmFloat positionRandomOffset = 1f;
 
         [HutongGames.PlayMaker.Tooltip("是否立即生成爆炸（false 则只计算位置，输出到 predictedPosition）")]
-        public FsmBool spawnBlastImmediately;
+        public FsmBool spawnBlastImmediately = true;
 
         [HutongGames.PlayMaker.Tooltip("输出：预测的目标位置")]
-        public FsmVector3 predictedPosition;
+        public FsmVector3 predictedPosition = Vector3.zero;
 
         [HutongGames.PlayMaker.Tooltip("爆炸生成后的回调事件")]
         public FsmEvent? onBlastSpawned;
 
         [HutongGames.PlayMaker.Tooltip("场地边界限制 - 最小 X")]
-        public FsmFloat boundaryMinX;
+        public FsmFloat boundaryMinX = 25f;
 
         [HutongGames.PlayMaker.Tooltip("场地边界限制 - 最大 X")]
-        public FsmFloat boundaryMaxX;
+        public FsmFloat boundaryMaxX = 50f;
 
         [HutongGames.PlayMaker.Tooltip("场地边界限制 - 最小 Y")]
-        public FsmFloat boundaryMinY;
+        public FsmFloat boundaryMinY = 5f;
 
         [HutongGames.PlayMaker.Tooltip("场地边界限制 - 最大 Y")]
-        public FsmFloat boundaryMaxY;
+        public FsmFloat boundaryMaxY = 25f;
         #endregion
 
         #region 管理器引用

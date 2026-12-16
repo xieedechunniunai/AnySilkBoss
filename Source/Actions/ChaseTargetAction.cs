@@ -16,25 +16,25 @@ namespace AnySilkBoss.Source.Actions
     {
         #region 参数配置
         [HutongGames.PlayMaker.Tooltip("追踪目标的 Transform（可选，如果不设置则使用 targetGameObject）")]
-        public FsmGameObject targetGameObject;
+        public FsmGameObject? targetGameObject;
 
         [HutongGames.PlayMaker.Tooltip("追踪目标的 Transform（直接引用，优先级高于 targetGameObject）")]
         public Transform? targetTransform;
 
         [HutongGames.PlayMaker.Tooltip("加速度（单位/秒²）")]
-        public FsmFloat acceleration;
+        public FsmFloat acceleration = 30f;
 
         [HutongGames.PlayMaker.Tooltip("最大速度（单位/秒）")]
-        public FsmFloat maxSpeed;
+        public FsmFloat maxSpeed = 20f;
 
         [HutongGames.PlayMaker.Tooltip("是否使用刚体移动（true=通过 Rigidbody2D.velocity，false=直接移动 Transform）")]
-        public FsmBool useRigidbody;
+        public FsmBool useRigidbody = true;
 
         [HutongGames.PlayMaker.Tooltip("追踪时间（秒），<=0 表示无限追踪")]
-        public FsmFloat chaseTime;
+        public FsmFloat chaseTime = 0f;
 
         [HutongGames.PlayMaker.Tooltip("到达目标的距离阈值，到达后触发 onReachTarget 事件")]
-        public FsmFloat reachDistance;
+        public FsmFloat reachDistance = 0.5f;
 
         [HutongGames.PlayMaker.Tooltip("到达目标时触发的事件")]
         public FsmEvent? onReachTarget;

@@ -311,15 +311,9 @@ namespace AnySilkBoss.Source.Behaviours.Normal
             var lockState = CreateAndAddState(_bossControlFsm, "Big Silk Ball Lock", "大丝球大招期间锁定BOSS，只播放Idle动画");
             lockState.Actions = Array.Empty<FsmStateAction>();
 
-            // 添加转换：只监听BIG SILK BALL UNLOCK事件
             var idleState = FindState(_bossControlFsm, "Idle");
             if (idleState != null)
-            {
-                lockState.Transitions = new FsmTransition[]
-                {
-                CreateTransition(FsmEvent.GetFsmEvent("BIG SILK BALL UNLOCK"), idleState)
-                };
-            }
+                BigBallSequence.LinkControl(_bossControlFsm, lockState, idleState);
 
             // 重新初始化FSM
             // ReinitializeFsm(_bossControlFsm);

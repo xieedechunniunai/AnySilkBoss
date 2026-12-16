@@ -20,22 +20,22 @@ namespace AnySilkBoss.Source.Actions
     {
         #region 参数配置
         [HutongGames.PlayMaker.Tooltip("圆心位置（丝球将从这里向外发射并返回）")]
-        public FsmVector3 centerPoint;
+        public FsmVector3 centerPoint = Vector3.zero;
 
         [HutongGames.PlayMaker.Tooltip("初始向外速度（单位/秒）")]
-        public FsmFloat initialOutwardSpeed;
+        public FsmFloat initialOutwardSpeed = 15f;
 
         [HutongGames.PlayMaker.Tooltip("反向加速度（指向圆心，单位/秒²）")]
-        public FsmFloat reverseAcceleration;
+        public FsmFloat reverseAcceleration = 20f;
 
         [HutongGames.PlayMaker.Tooltip("最大向内速度（限制返回速度）")]
-        public FsmFloat maxInwardSpeed;
+        public FsmFloat maxInwardSpeed = 25f;
 
         [HutongGames.PlayMaker.Tooltip("返回圆心的距离阈值")]
-        public FsmFloat returnThreshold;
+        public FsmFloat returnThreshold = 0.5f;
 
         [HutongGames.PlayMaker.Tooltip("运行时间限制（秒），<=0 表示无限")]
-        public FsmFloat maxDuration;
+        public FsmFloat maxDuration = 0f;
 
         [HutongGames.PlayMaker.Tooltip("到达圆心时触发的事件")]
         public FsmEvent? onReturnToCenter;
@@ -44,7 +44,7 @@ namespace AnySilkBoss.Source.Actions
         public FsmEvent? onTimeout;
 
         [HutongGames.PlayMaker.Tooltip("是否在碰墙时结束")]
-        public FsmBool finishOnWallHit;
+        public FsmBool finishOnWallHit = true;
         #endregion
 
         #region 运行时变量

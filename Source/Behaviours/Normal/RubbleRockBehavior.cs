@@ -1,5 +1,8 @@
 using System;
 using System.Linq;
+using System.Collections.Generic;
+using System.IO;
+using System.IO.Compression;
 using UnityEngine;
 using HutongGames.PlayMaker;
 using HutongGames.PlayMaker.Actions;
@@ -13,70 +16,116 @@ namespace AnySilkBoss.Source.Behaviours.Normal
     /// </summary>
     internal class RubbleRockBehavior : MonoBehaviour
     {
-        // （调试 instrumentation 已清理；仅保留修复逻辑）
-
-        /// <summary>
-        /// AccelerateToY 的目标速度
-        /// </summary>
         public float TargetSpeed = -19f;
 
-        /// <summary>
-        /// Mid 石头的 Sprite 子物品名称列表
-        /// </summary>
-        private static readonly string[] MidSpriteNames = { "Sprite", "Sprite type 2", "Sprite type 3" };
-
-        /// <summary>
-        /// Large 石头的 Sprite 子物品名称列表
-        /// </summary>
-        private static readonly string[] LargeSpriteNames = { "Sprite", "Sprite type 2" };
-
-        private static readonly MaterialPropertyBlock _mpb = new MaterialPropertyBlock();
-
-        // #region material override strategy (keep original sprite, only swap atlas texture)
-        private static bool TryOverrideSpriteMainTex(SpriteRenderer sr, Texture2D newAtlas, out string reason)
-        {
-            reason = "";
-            try
-            {
-                if (sr == null) { reason = "sr null"; return false; }
-                if (newAtlas == null) { reason = "atlas null"; return false; }
-                if (sr.sharedMaterial == null) { reason = "sharedMaterial null"; return false; }
-
-                // Sprite/Default uses _MainTex
-                const string prop = "_MainTex";
-                if (!sr.sharedMaterial.HasProperty(prop))
-                {
-                    reason = $"material has no {prop}";
-                    return false;
-                }
-
-                sr.GetPropertyBlock(_mpb);
-                _mpb.SetTexture(prop, newAtlas);
-                sr.SetPropertyBlock(_mpb);
-
-                // verify by reading back the block we just set
-                sr.GetPropertyBlock(_mpb);
-                var got = _mpb.GetTexture(prop);
-                if (got != newAtlas)
-                {
-                    reason = "mpb set but readback mismatch";
-                    return false;
-                }
-
-                return true;
-            }
-            catch (Exception ex)
-            {
-                reason = $"{ex.GetType().Name}:{ex.Message}";
-                return false;
-            }
-        }
-        // #endregion
+        private static readonly Dictionary<Sprite, Sprite> Replacements = new();
+        private static readonly HashSet<string> Unsupported = new();
+        private static readonly HashSet<RubbleRockBehavior> Active = new();
+        private readonly List<(SpriteRenderer renderer, Sprite original, Sprite replacement, Color color)> _sprites = new();
 
         private void OnEnable()
         {
+            if (!Plugin.IsInBossRoom) return;
             ModifyDropState();
-            ReplaceBoulderSprites();
+            var sprites = transform.Find("boulder/Sprites");
+            if (sprites == null) return;
+            foreach (Transform child in sprites)
+            {
+                var renderer = child.GetComponent<SpriteRenderer>();
+                if (renderer == null || renderer.sprite == null) continue;
+                Sprite original = renderer.sprite;
+                if (!original.name.StartsWith("Silk_Boulders_", StringComparison.Ordinal)) continue;
+                var replacement = GetReplacement(original);
+                if (replacement == null) continue;
+                Active.Add(this);
+                _sprites.Add((renderer, original, replacement, renderer.color));
+                renderer.sprite = replacement;
+                if (gameObject.name.Contains("Large")) renderer.color = Color.white;
+            }
+        }
+
+        private void OnDisable()
+        {
+            foreach (var pair in _sprites)
+            {
+                if (pair.renderer == null || pair.renderer.sprite != pair.replacement) continue;
+                pair.renderer.sprite = pair.original;
+                if (gameObject.name.Contains("Large")) pair.renderer.color = pair.color;
+            }
+            _sprites.Clear();
+            Active.Remove(this);
+        }
+
+        internal static void ReleaseTextures()
+        {
+            foreach (var rock in Active.ToArray())
+                if (rock != null) rock.OnDisable();
+            Active.Clear();
+            foreach (var sprite in Replacements.Values)
+            {
+                if (sprite == null) continue;
+                var texture = sprite.texture;
+                Destroy(sprite);
+                if (texture != null) Destroy(texture);
+            }
+            Replacements.Clear();
+            Unsupported.Clear();
+        }
+
+        private static Sprite? GetReplacement(Sprite original)
+        {
+            if (Replacements.TryGetValue(original, out var cached) && cached != null) return cached;
+            if (Unsupported.Contains(original.name)) return null;
+            Texture2D? texture = null;
+            Sprite? replacement = null;
+            try
+            {
+                var assembly = typeof(RubbleRockBehavior).Assembly;
+                string suffix = ".Rocks." + original.name + ".bytes";
+                string key = assembly.GetManifestResourceNames().Single(n => n.EndsWith(suffix, StringComparison.Ordinal));
+                using var stream = assembly.GetManifestResourceStream(key) ?? throw new FileNotFoundException(key);
+                using var reader = new BinaryReader(stream);
+                int width = reader.ReadInt32(), height = reader.ReadInt32();
+                if (width <= 0 || height <= 0 || width > 1024 || height > 1024 ||
+                    original.rect.width != width || original.rect.height != height)
+                    throw new InvalidDataException($"精灵尺寸已变更 {original.rect.size}");
+
+                using var deflate = new GZipStream(stream, CompressionMode.Decompress);
+                using var pixels = new BinaryReader(deflate);
+                var rgba = pixels.ReadBytes(width * height * 4);
+                if (rgba.Length != width * height * 4) throw new EndOfStreamException(key);
+                texture = new Texture2D(width, height, TextureFormat.RGBA32, false)
+                {
+                    filterMode = FilterMode.Point, wrapMode = TextureWrapMode.Clamp,
+                    name = "AnySilkBoss " + original.name
+                };
+                texture.LoadRawTextureData(rgba);
+                texture.Apply(false, true);
+                var pivot = original.pivot;
+                replacement = Sprite.Create(texture, new Rect(0, 0, width, height),
+                    new Vector2(pivot.x / width, pivot.y / height), original.pixelsPerUnit,
+                    0, SpriteMeshType.FullRect, original.border);
+                replacement.name = original.name;
+                // 原图集使用紧密打包。复制多边形，避免采到矩形角落内的其他精灵。
+                var vertices = original.vertices;
+                for (int i = 0; i < vertices.Length; i++)
+                {
+                    var pixel = vertices[i] * original.pixelsPerUnit + pivot;
+                    vertices[i] = new Vector2(Mathf.Clamp(pixel.x, 0, width), Mathf.Clamp(pixel.y, 0, height));
+                }
+                replacement.OverrideGeometry(vertices, original.triangles);
+                Replacements[original] = replacement;
+                Log.Info($"[Rock] {original.name} {width}x{height} vertices={vertices.Length}");
+                return replacement;
+            }
+            catch (Exception ex)
+            {
+                if (replacement != null) Destroy(replacement);
+                if (texture != null) Destroy(texture);
+                Unsupported.Add(original.name);
+                Log.Warn($"[Rock] {original.name} 保留原图: {ex.Message}");
+                return null;
+            }
         }
 
         private void ModifyDropState()
@@ -99,69 +148,5 @@ namespace AnySilkBoss.Source.Behaviours.Normal
             }
         }
 
-        private void ReplaceBoulderSprites()
-        {
-            if (Plugin.BoulderTexture == null)
-            {
-                Log.Warn("Boulder 贴图未加载");
-                return;
-            }
-
-            var boulder = transform.Find("boulder");
-            if (boulder == null)
-            {
-                Log.Warn("无法找到 boulder");
-                return;
-            }
-
-            var sprites = boulder.Find("Sprites");
-            if (sprites == null)
-            {
-                Log.Warn("无法找到 Sprites");
-                return;
-            }
-
-            // 判断是 Mid 还是 Large 石头
-            bool isLarge = gameObject.name.Contains("Large");
-            string[] spriteNames = isLarge ? LargeSpriteNames : MidSpriteNames;
-
-            // 替换所有 Sprite 子物品
-            foreach (var spriteName in spriteNames)
-            {
-                var spriteTransform = sprites.Find(spriteName);
-                if (spriteTransform == null)
-                {
-                    Log.Warn($"无法找到 {spriteName}");
-                    continue;
-                }
-
-                var spriteRenderer = spriteTransform.GetComponent<SpriteRenderer>();
-                if (spriteRenderer == null)
-                {
-                    Log.Warn($"无法找到 {spriteName} 的 SpriteRenderer 组件");
-                    continue;
-                }
-
-                var originalSprite = spriteRenderer.sprite;
-                if (originalSprite == null)
-                {
-                    Log.Warn($"{spriteName} 的原始 Sprite 为 null");
-                    continue;
-                }
-
-                if (!TryOverrideSpriteMainTex(spriteRenderer, Plugin.BoulderTexture, out var reason))
-                {
-                    Log.Warn($"[{gameObject.name}] 覆盖 {spriteName} 的 _MainTex 失败：{reason}");
-                    continue;
-                }
-
-                // Large 石头有 tint 的情况会把贴图乘色，导致颜色不对；这里强制还原为白色
-                //（Mid 保持原行为，避免不必要的改动）
-                if (isLarge)
-                {
-                    spriteRenderer.color = Color.white;
-                }
-            }
-        }
     }
 }

@@ -9,12 +9,8 @@ namespace AnySilkBoss.Source.Behaviours.Normal
 {
     internal class RubbleFieldBehavior : MonoBehaviour
     {
-        private PlayMakerFSM _fsm;
-        private string _rockName1;
-        private string _rockName2;
-        private float _targetSpeed1 = -25f;
-        private float _targetSpeed2 = -15f;
-        private string objName;
+        private PlayMakerFSM _fsm = null!;
+        private string objName = string.Empty;
         private void Start()
         {
             StartCoroutine(ModifyFSM());
@@ -115,11 +111,6 @@ namespace AnySilkBoss.Source.Behaviours.Normal
                         spawnActions[0].originVariationX.Value *= 2f;
                     else if (objName.Contains("Rubble Field R") && spawnActions[0].originVariationX != null)
                         spawnActions[0].originVariationX.Value *= 2f;
-                    // 记录预制体名称用于后续检测
-                    if (spawnActions[0].gameObject.Value != null)
-                    {
-                        _rockName1 = spawnActions[0].gameObject.Value.name;
-                    }
                 }
 
                 // 第二个 SpawnObjectFromGlobalPoolOverTimeV2
@@ -129,11 +120,6 @@ namespace AnySilkBoss.Source.Behaviours.Normal
                     spawnActions[1].scaleMin = 0.6f;
                     spawnActions[1].scaleMax = 1f;
 
-                    // 记录预制体名称用于后续检测
-                    if (spawnActions[1].gameObject.Value != null)
-                    {
-                        _rockName2 = spawnActions[1].gameObject.Value.name;
-                    }
                 }
                 var fadeNestedFadeGroupAction = actions.FirstOrDefault(a => a is FadeNestedFadeGroup);
                 if (fadeNestedFadeGroupAction != null)

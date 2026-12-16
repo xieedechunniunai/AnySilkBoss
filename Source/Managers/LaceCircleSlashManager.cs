@@ -60,15 +60,16 @@ namespace AnySilkBoss.Source.Managers
         /// <summary>
         /// 场景加载回调（进入场景）
         /// </summary>
-        private void OnSceneLoaded(Scene scene, LoadSceneMode mode)
+        private int? _attachedScene;
+        internal void OnSceneLoaded(Scene scene, LoadSceneMode mode)
         {
+            if (scene.name != BossSceneName || _attachedScene == scene.handle) return;
+            _attachedScene = scene.handle;
             // 只在 BOSS 场景时处理
-            if (scene.name != BossSceneName)
-            {
-                return;
-            }
 
-            // 每次进入 BOSS 场景都重新初始化
+
+            // 斩击实例属于当前场景，同房重载也要释放上一次的引用。
+            Cleanup();
             Log.Info($"LaceCircleSlashManager: 检测到 BOSS 场景 {scene.name}，开始初始化...");
             StartCoroutine(Initialize());
         }
@@ -108,6 +109,7 @@ namespace AnySilkBoss.Source.Managers
             }
 
             // 获取原始 lace_circle_slash 资源
+            if (!_assetManager.IsExternalAssetsPreloaded) yield return _assetManager.WaitForPreload();
             var originalPrefab = _assetManager.Get<GameObject>("lace_circle_slash");
             if (originalPrefab == null)
             {
@@ -127,7 +129,7 @@ namespace AnySilkBoss.Source.Managers
                 }
             }
 
-            _initialized = true;
+            _initialized = _instances.Count > 0;
             Log.Info($"LaceCircleSlashManager: 初始化完成，创建了 {_instances.Count} 个实例");
         }
 

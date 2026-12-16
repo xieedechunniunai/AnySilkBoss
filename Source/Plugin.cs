@@ -1,5 +1,4 @@
-using System.IO;
-using System.Reflection;
+using AnySilkBoss.Source.Behaviours.Normal;
 using System.Collections;
 using BepInEx;
 using HarmonyLib;
@@ -11,7 +10,6 @@ using AnySilkBoss.Source.Tools;
 using AnySilkBoss.Source.Managers;
 using AnySilkBoss.Source.Handlers;
 using System.Linq;
-using System.Threading.Tasks;
 namespace AnySilkBoss.Source;
 
 /// <summary>
@@ -24,22 +22,16 @@ public class Plugin : BaseUnityPlugin
     private GameObject AnySilkBossManager = null!;
 
     // 全局状态
-    public static Plugin Instance { get; private set; }
+    public static Plugin Instance { get; private set; } = null!;
     public static bool IsBossSaveLoaded { get; set; } = false;
-    public static string OriginalSaveBackupPath { get; set; } = null;
+    public static string? OriginalSaveBackupPath { get; set; } = null;
     public static bool IsInBossRoom { get; set; } = false;
-    public static string CurrentSaveFileName { get; set; } = null;
-
-    /// <summary>
-    /// Boulder 贴图（从嵌入资源加载）
-    /// </summary>
-    public static Texture2D? BoulderTexture { get; private set; }
+    public static string? CurrentSaveFileName { get; set; } = null;
 
     private void Awake()
     {
         Log.Init(Logger);
         Plugin.Instance = this;
-        LoadEmbeddedTextures();
 
         SceneManager.activeSceneChanged += OnSceneChange;
 
@@ -52,45 +44,44 @@ public class Plugin : BaseUnityPlugin
     private IEnumerator DelayedPatchApplication()
     {
         // 等待几帧，确保游戏完全初始化
-        yield return new WaitForSeconds(1f);
+        yield return new WaitForSecondsRealtime(1f);
 
+        _harmony = new Harmony(MyPluginInfo.PLUGIN_GUID);
+        // 安全链必须独立安装。任一关键入口失败时，其他功能可以运行，但不开放记忆入口。
+        bool guard = Install("死亡与保存", () => DeathPatches.Install(_harmony));
+        guard &= Install("梦境场景", () => _harmony.PatchAll(typeof(MemoryCustomSceneManagerPatch)));
+        guard &= Install("梦境切换", () => _harmony.PatchAll(typeof(MemorySceneTransitionPatch)));
+        guard &= Install("梦境平台", () => _harmony.PatchAll(typeof(MemoryPlatformPatches)));
+        guard &= Install("Boss", () => _harmony.PatchAll(typeof(BossPatches)));
+        _guardInstalled = guard;
+        Install("标题", () => _harmony.PatchAll(typeof(I18nPatches)));
+        Install("减伤", () => _harmony.PatchAll(typeof(DamageReductionPatches)));
+        Install("拼刀", () => _harmony.PatchAll(typeof(MemoryClashTinkPatch)));
+        Install("下劈", () => _harmony.PatchAll(typeof(MemoryParryDownspikePatch)));
+        Install("重叠伤害", () => _harmony.PatchAll(typeof(HeroDamageStackPatch)));
+        Install("纹章", () => _harmony.PatchAll(typeof(ToolItemPatches)));
+        Install("附加场景", () => AssetManager.InstallPreviewGuard(_harmony));
+        Install("音乐", () => AudioHandler.ApplyPatches(_harmony));
+        StartCoroutine(AudioHandler.Preload());
+        Log.Info($"[Guard] dreamReady={CanEnterMemory()}");
+    }
+
+    private static bool _guardInstalled;
+
+    internal static bool CanEnterMemory() => _guardInstalled && DeathPatches.VerifyForEntry(_harmony);
+
+    private static bool Install(string label, System.Action install)
+    {
         try
         {
-            _harmony = new Harmony(MyPluginInfo.PLUGIN_GUID);
-
-            // Boss 行为补丁
-            _harmony.PatchAll(typeof(BossPatches));
-
-            // 本地化补丁
-            _harmony.PatchAll(typeof(I18nPatches));
-
-            // 减伤系统补丁
-            _harmony.PatchAll(typeof(DamageReductionPatches));
-
-            // 梦境模式补丁
-            _harmony.PatchAll(typeof(MemoryCustomSceneManagerPatch));
-            _harmony.PatchAll(typeof(MemorySceneTransitionPatch));
-            _harmony.PatchAll(typeof(MemoryClashTinkPatch));
-            _harmony.PatchAll(typeof(MemoryParryDownspikePatch));
-            _harmony.PatchAll(typeof(HeroDamageStackPatch));
-
-            // 死亡相关补丁
-            _harmony.PatchAll(typeof(HeroControllerDeathPatches));
-            _harmony.PatchAll(typeof(GameManagerRespawnPatches));
-
-            // 护符/道具补丁
-            _harmony.PatchAll(typeof(ToolItemPatches));
-
-            // 初始化音频替换系统
-            AudioHandler.Initialize();
-            AudioHandler.ApplyPatches(_harmony);
-
-            Log.Info("Harmony patches applied successfully");
+            install();
+            Log.Info($"[Patch OK] {label}");
+            return true;
         }
-        catch (System.Exception ex)
+        catch (System.Exception error)
         {
-            Log.Error($"Failed to apply Harmony patches: {ex.Message}");
-            Log.Error($"Stack trace: {ex.StackTrace}");
+            Log.Error($"[Patch FAILED] {label}: {error}");
+            return false;
         }
     }
 
@@ -98,6 +89,11 @@ public class Plugin : BaseUnityPlugin
     {
         // 更新是否在Boss房间的状态
         Plugin.IsInBossRoom = newScene.name == "Cradle_03";
+        if (!IsInBossRoom)
+        {
+            AudioHandler.Restore();
+            RubbleRockBehavior.ReleaseTextures();
+        }
 
         // 当切换到主菜单时，清空所有丝球池和缓存
         if (newScene.name == "Menu_Title")
@@ -111,10 +107,10 @@ public class Plugin : BaseUnityPlugin
             return;
         }
 
-        if (newScene.name == "Cradle_03")
+        if (newScene.name == "Cradle_03" && MemoryManager.IsInMemoryMode)
         {
             // 重置所有平台状态
-            StartCoroutine(ResetBossPlatformsDelay());
+            StartCoroutine(ResetBossPlatformsDelay(newScene));
             DamageStackManager.Reset();
         }
 
@@ -123,24 +119,8 @@ public class Plugin : BaseUnityPlugin
         {
             CreateManager();
             
-            // 重新初始化丝球管理器（获取玩家引用和重建池子）
-            StartCoroutine(ReinitializeSilkBallManagerDelayed());
-            return;
-        }
-    }
-
-    /// <summary>
-    /// 延迟重新初始化丝球管理器（等待玩家加载完成）
-    /// </summary>
-    private IEnumerator ReinitializeSilkBallManagerDelayed()
-    {
-        // 等待一小段时间，确保玩家已经加载
-        yield return new WaitForSeconds(0.5f);
-
-        var silkBallManager = AnySilkBossManager?.GetComponent<SilkBallManager>();
-        if (silkBallManager != null)
-        {
-            silkBallManager.ReinitializeOnEnterGame();
+            // 初始化协程自行等待资源就绪，并在创建对象池前重新查询玩家。
+            AnySilkBossManager?.GetComponent<SilkBallManager>()?.ReinitializeOnEnterGame();
         }
     }
 
@@ -186,6 +166,16 @@ public class Plugin : BaseUnityPlugin
 
             // 启动预加载所有外部资源的协程
             StartCoroutine(assetManager.PreloadAllExternalAssets());
+            // 从菜单直接读入 Cradle_03 时，新组件可能错过了 sceneLoaded。
+            var current = SceneManager.GetActiveScene();
+            if (current.name == MemoryManager.Arena)
+            {
+                AnySilkBossManager.GetComponent<BigSilkBallManager>().OnSceneLoaded(current, LoadSceneMode.Single);
+                AnySilkBossManager.GetComponent<SingleWebManager>().OnSceneLoaded(current, LoadSceneMode.Single);
+                AnySilkBossManager.GetComponent<FWPinManager>().OnSceneLoaded(current, LoadSceneMode.Single);
+                AnySilkBossManager.GetComponent<FWBlastManager>().OnSceneLoaded(current, LoadSceneMode.Single);
+                AnySilkBossManager.GetComponent<LaceCircleSlashManager>().OnSceneLoaded(current, LoadSceneMode.Single);
+            }
         }
         else
         {
@@ -193,10 +183,10 @@ public class Plugin : BaseUnityPlugin
         }
     }
 
-    private IEnumerator ResetBossPlatformsDelay()
+    private IEnumerator ResetBossPlatformsDelay(Scene scene)
     {
         yield return new WaitForSeconds(2.5f);
-        ResetBossPlatforms();
+        if (MemoryManager.InArena && scene == SceneManager.GetActiveScene()) ResetBossPlatforms();
     }
     /// <summary>
     /// 重置 Boss 房间的所有平台状态（将倒塌的平台恢复）
@@ -208,7 +198,9 @@ public class Plugin : BaseUnityPlugin
             if (IsInBossRoom)
             {
                 // 查找所有包含 cradle_plat 的物品
-                var allObjects = Resources.FindObjectsOfTypeAll<GameObject>();
+                var scene = SceneManager.GetActiveScene();
+                var allObjects = scene.GetRootGameObjects().SelectMany(root =>
+                    root.GetComponentsInChildren<Transform>(true)).Select(t => t.gameObject).ToList();
                 var cradlePlats = allObjects.Where(x => x.name.Contains("cradle_plat") && !x.name.Contains("spike")).ToList();
                 var cradleSpikePlats = allObjects.Where(x => x.name.Contains("cradle_spike_plat")).ToList();
                 // 处理 cradle_plat：禁用子物品 crank_hit 并重置位置
@@ -248,64 +240,14 @@ public class Plugin : BaseUnityPlugin
                 // 处理 cradle_spike_plat：修改 spikes hit 的 DamageHero 组件
                 foreach (var spikePlat in cradleSpikePlats)
                 {
-                    Transform spikesHit = spikePlat.transform.Find("spikes hit");
-                    if (spikesHit != null)
+                    foreach (var hit in spikePlat.GetComponentsInChildren<DamageHero>(true))
                     {
-                        DamageHero damageHero = spikesHit.GetComponent<DamageHero>();
-                        if (damageHero != null)
-                        {
-                            damageHero.damageDealt = 2;
-                            damageHero.hazardType = (int)GlobalEnums.HazardType.NON_HAZARD;
-                        }
-                    }
-                    else
-                    {
-                        Log.Warn($"{spikePlat.name} 没有找到子物品 spikes hit");
+                        if (!hit.name.StartsWith("spikes hit", System.StringComparison.OrdinalIgnoreCase)) continue;
+                        hit.damageDealt = 2;
+                        hit.hazardType = GlobalEnums.HazardType.NON_HAZARD;
                     }
                 }
             }
-            // 检查 GameManager
-            if (GameManager.instance == null)
-            {
-                Log.Warn("GameManager.instance 为 null，无法重置平台");
-                return;
-            }
-
-            // 检查 sceneData
-            var sceneData = GameManager.instance.sceneData;
-            if (sceneData == null)
-            {
-                Log.Warn("sceneData 为 null，无法重置平台");
-                return;
-            }
-
-            // 检查 persistentBools
-            if (sceneData.persistentBools == null)
-            {
-                Log.Warn("persistentBools 为 null，无法重置平台");
-                return;
-            }
-
-            // 检查 serializedList
-            if (sceneData.persistentBools.serializedList == null)
-            {
-                Log.Warn("serializedList 为 null，无法重置平台");
-                return;
-            }
-
-            var cradleItems = sceneData.persistentBools.serializedList.FindAll(x => x.SceneName == "Cradle_03" && x.ID.Contains("plat"));
-            if (cradleItems.Count == 0)
-            {
-                return;
-            }
-            int resetCount = 0;
-            foreach (var platform in cradleItems)
-            {
-                bool oldValue = platform.Value;
-                platform.Value = false;
-                resetCount++;
-            }
-
         }
         catch (System.Exception ex)
         {
@@ -314,32 +256,13 @@ public class Plugin : BaseUnityPlugin
         }
     }
 
-    /// <summary>
-    /// 加载嵌入在程序集中的贴图资源
-    /// </summary>
-    private void LoadEmbeddedTextures()
-    {
-        var assembly = Assembly.GetExecutingAssembly();
-        foreach (string resourceName in assembly.GetManifestResourceNames())
-        {
-            using Stream? stream = assembly.GetManifestResourceStream(resourceName);
-            if (stream == null) continue;
-
-            if (resourceName.Contains("SLIK"))
-            {
-                var buffer = new byte[stream.Length];
-                stream.Read(buffer, 0, buffer.Length);
-                BoulderTexture = new Texture2D(2, 2);
-                BoulderTexture.LoadImage(buffer);
-                BoulderTexture.filterMode = FilterMode.Point;
-                BoulderTexture.wrapMode = TextureWrapMode.Clamp;
-                Log.Info($"成功加载 Boulder 贴图: {resourceName}");
-            }
-        }
-    }
-
     private void OnDestroy()
     {
-        _harmony.UnpatchSelf();
+        SceneManager.activeSceneChanged -= OnSceneChange;
+        _guardInstalled = false;
+        if (AnySilkBossManager != null) Destroy(AnySilkBossManager);
+        RubbleRockBehavior.ReleaseTextures();
+        AudioHandler.Restore(true);
+        _harmony?.UnpatchSelf();
     }
 }

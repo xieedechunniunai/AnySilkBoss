@@ -1,146 +1,185 @@
 using System;
 using System.Collections;
+using GlobalEnums;
 using UnityEngine;
+using UnityEngine.SceneManagement;
 using AnySilkBoss.Source.Tools;
 
-namespace AnySilkBoss.Source.Managers
+namespace AnySilkBoss.Source.Managers;
+
+/// <summary>一次死亡只建立一次重试。重载后由原版 Respawn 和 KIS 自己的钩子处理起身。</summary>
+internal sealed class DeathManager : MonoBehaviour
 {
-    /// <summary>
-    /// 死亡管理器
-    /// 
-    /// 功能：
-    /// 1. 监听梦境模式下玩家死亡和重生事件
-    /// 2. 在重生后自动恢复工具和贝壳碎片
-    /// 
-    /// 注意：Harmony 补丁已移至 Source/Patches/DeathPatches.cs
-    /// </summary>
-    internal class DeathManager : MonoBehaviour
+    internal static DeathManager? Instance { get; private set; }
+    internal static bool Retrying => Instance != null && Instance._pending;
+    private bool _pending;
+    private int _previousScene;
+    private int _attempt;
+    private Coroutine? _sequence;
+    private GameObject? _deathVisual;
+    private MeshRenderer? _hiddenActor;
+
+    private void Awake() => Instance = this;
+    private void OnDestroy()
     {
-        #region Singleton
-        public static DeathManager? Instance { get; private set; }
+        if (Instance == this) Instance = null;
+    }
 
-        /// <summary>
-        /// 当玩家完全重生后触发
-        /// </summary>
-        public event Action? OnPlayerFullyRespawned;
+    internal void Cancel()
+    {
+        _pending = false;
+        if (_sequence != null) StopCoroutine(_sequence);
+        _sequence = null;
+        EndPresentation();
+    }
 
-        /// <summary>
-        /// 标记是否正在等待梦境重生
-        /// </summary>
-        private bool _waitingForMemoryRespawn = false;
-
-        private void Awake()
+    // 只生成游戏的记忆死亡演出。不能执行 Die 或 PlayerDead 的首帧，它们还会写入死亡与存档状态。
+    private float BeginPresentation(HeroController hero)
+    {
+        var actor = MemoryManager.GetCurrentHeroGameObject();
+        var prefab = hero.heroDeathMemoryPrefab;
+        if (actor == null || prefab == null) return 0f;
+        try
         {
-            if (Instance != null && Instance != this)
+            var t = actor.transform;
+            var fx = Instantiate(prefab, t.position, Quaternion.identity);
+            _deathVisual = fx;
+            fx.transform.localScale = Vector3.Scale(t.localScale, prefab.transform.localScale);
+            var sprite = fx.GetComponent<tk2dSpriteAnimator>();
+            if (sprite != null) sprite.Library = hero.GetComponent<tk2dSpriteAnimator>().Library;
+            fx.SetActive(true);
+            _hiddenActor = actor.GetComponent<MeshRenderer>();
+            if (_hiddenActor != null) _hiddenActor.enabled = false;
+            float delay = fx.GetComponent<HeroDeathSequence>()?.DeathWait ?? 2.75f;
+            Log.Info($"[Retry] 记忆死亡演出 {fx.name} pos={t.position} wait={delay}");
+            return Mathf.Clamp(delay, 0.4f, 5f);
+        }
+        catch (Exception e)
+        {
+            EndPresentation();
+            Log.Warn($"[Retry] 记忆演出缺失，使用淡出重试: {e.Message}");
+            return 0f;
+        }
+    }
+
+    private void EndPresentation()
+    {
+        if (_hiddenActor != null) _hiddenActor.enabled = true;
+        _hiddenActor = null;
+        if (_deathVisual != null) Destroy(_deathVisual);
+        _deathVisual = null;
+    }
+
+    internal void RequestRetry()
+    {
+        if (_pending || MemoryManager.Exiting || !MemoryManager.Protected) return;
+        _pending = true;
+        _previousScene = SceneManager.GetActiveScene().handle;
+        _sequence = StartCoroutine(Retry(++_attempt));
+    }
+
+    private IEnumerator Retry(int attempt)
+    {
+        var manager = MemoryManager.Instance;
+        if (manager == null) { _pending = false; yield break; }
+        Log.Info($"[Retry {attempt}] 已截断死亡，steel={PlayerData.instance?.permadeathMode}");
+        manager.FreezeForRetry();
+        yield return null;
+
+        // 不让上一局的场景完成事件或连续伤害误发补给。
+        float deadline = Time.realtimeSinceStartup + 12f;
+        while (GameManager.instance != null && GameManager.instance.IsInSceneTransition &&
+               Time.realtimeSinceStartup < deadline)
+            yield return null;
+        var gm = GameManager.instance;
+        if (!MemoryManager.InArena || gm == null || gm.IsInSceneTransition)
+        {
+            _pending = false;
+            manager.TriggerExitMemory();
+            yield break;
+        }
+        _previousScene = SceneManager.GetActiveScene().handle;
+        var hero = HeroController.instance;
+        if (hero != null) hero.cState.dead = true; // 令原版起身协程按死亡重置状态
+        var duration = hero != null ? BeginPresentation(hero) : 0f;
+        if (duration > 0f)
+        {
+            // 原版预制体自带粒子、震屏和黑幕。只在缺少预制体时手动淡黑。
+            float remaining = duration;
+            while (remaining > 0f && _pending && MemoryManager.InArena)
             {
-                Destroy(gameObject);
-                return;
-            }
-
-            Instance = this;
-            
-            // 订阅自身的重生事件，用于恢复工具
-            OnPlayerFullyRespawned += RestorePlayerTools;
-            
-            Log.Info("[DeathManager] 初始化完成");
-        }
-
-        private void OnEnable()
-        {
-            // 订阅场景进入完成事件
-            if (GameManager.instance != null)
-            {
-                GameManager.instance.OnFinishedEnteringScene += OnSceneEntered;
-            }
-        }
-
-        private void OnDisable()
-        {
-            // 取消订阅场景事件
-            if (GameManager.instance != null)
-            {
-                GameManager.instance.OnFinishedEnteringScene -= OnSceneEntered;
-            }
-        }
-
-        private void OnDestroy()
-        {
-            // 取消订阅
-            OnPlayerFullyRespawned -= RestorePlayerTools;
-            
-            if (Instance == this) Instance = null;
-        }
-        #endregion
-
-        #region Scene Event Handler
-        /// <summary>
-        /// 场景进入完成时的回调
-        /// </summary>
-        private void OnSceneEntered()
-        {
-            if (_waitingForMemoryRespawn && MemoryManager.IsInMemoryMode)
-            {
-                _waitingForMemoryRespawn = false;
-                Log.Info("[DeathManager] 梦境中玩家完全重生（通过 OnFinishedEnteringScene）");
-                OnPlayerFullyRespawned?.Invoke();
-            }
-        }
-
-        /// <summary>
-        /// 设置等待梦境重生标志（供补丁调用）
-        /// </summary>
-        internal void SetWaitingForMemoryRespawn()
-        {
-            _waitingForMemoryRespawn = true;
-            Log.Info("[DeathManager] 设置等待梦境重生标志");
-        }
-        #endregion
-
-        #region Public Methods
-        public void ManualTriggerRespawn()
-        {
-            Log.Info("[DeathManager] 手动触发重生事件");
-            OnPlayerFullyRespawned?.Invoke();
-        }
-
-        public bool IsInMemoryMode()
-        {
-            return MemoryManager.IsInMemoryMode;
-        }
-        #endregion
-
-        #region Tool Restore
-        /// <summary>
-        /// 恢复玩家工具和贝壳碎片
-        /// </summary>
-        private void RestorePlayerTools()
-        {
-            try
-            {
-                Log.Info("[DeathManager] 开始恢复道具...");
-                
-                // 恢复工具
-                ToolItemManager.TryReplenishTools(true, ToolItemManager.ReplenishMethod.QuickCraft);
-                
-                // 恢复贝壳碎片
-                GameManager.instance.playerData.ShellShards = 700;
-
-                Log.Info("[DeathManager] 道具恢复完成");
-            }
-            catch (Exception ex)
-            {
-                Log.Error($"[DeathManager] 恢复道具失败: {ex.Message}");
+                if (_hiddenActor != null) _hiddenActor.enabled = false;
+                remaining -= Time.deltaTime;
+                yield return null;
             }
         }
-
-        /// <summary>
-        /// 公开方法：手动触发道具恢复
-        /// </summary>
-        public void ManualRestoreTools()
+        else
         {
-            Log.Info("[DeathManager] 手动触发道具恢复");
-            RestorePlayerTools();
+            gm.screenFader_fsm?.SendEvent("SCENE FADE OUT");
+            yield return new WaitForSecondsRealtime(0.45f);
         }
-        #endregion
+        if (!_pending || !MemoryManager.InArena) yield break;
+
+        try
+        {
+            manager.PrepareReload();
+            gm.ReadyForRespawn(false);
+        }
+        catch (Exception ex)
+        {
+            Log.Error($"[Retry] 场景重载失败: {ex}");
+            EndPresentation();
+            gm.RespawningHero = false;
+            _pending = false;
+            manager.TriggerExitMemory();
+        }
+        deadline = Time.realtimeSinceStartup + 30f;
+        while (_pending && Time.realtimeSinceStartup < deadline) yield return null;
+        if (_pending)
+        {
+            Log.Error("[Retry] 等待梦境复起超时，退出挑战");
+            _pending = false;
+            manager.TriggerExitMemory();
+        }
+    }
+
+    internal bool InReloadedScene => _pending && SceneManager.GetActiveScene().handle != _previousScene;
+
+    internal void FinishRetry()
+    {
+        if (!InReloadedScene || !MemoryManager.InArena) return;
+        EndPresentation();
+        _pending = false;
+        _sequence = null;
+        Log.Info($"[Retry {_attempt}] 新场景复起完成，steel={PlayerData.instance.permadeathMode}");
+    }
+
+    internal static void RefillTools()
+    {
+        if (!MemoryManager.InArena || MemoryManager.Instance?.HasIsolatedTools != true)
+        {
+            Log.Error("[Tools] 当前没有独立工具副本，拒绝写入");
+            return;
+        }
+        try
+        {
+            var pd = PlayerData.instance;
+            int shards = pd.ShellShards, geo = pd.geo;
+            int changed = 0;
+            foreach (var tool in ToolItemManager.GetUnlockedTools())
+            {
+                if (tool == null || !tool.IsUnlocked || !tool.IsAutoReplenished() ||
+                    !ToolItemManager.IsToolEquipped(tool.name)) continue;
+                int capacity = ToolItemManager.GetToolStorageAmount(tool);
+                int before = tool.SavedData.AmountLeft;
+                if (before >= capacity || capacity <= 0) continue;
+                tool.CollectFree(capacity - before);
+                changed++;
+                Log.Info($"[Tools] {tool.name}: {before} -> {tool.SavedData.AmountLeft}/{capacity}");
+            }
+            ToolItemManager.ReportAllBoundAttackToolsUpdated();
+            Log.Info($"[Tools] 免费补给 {changed} 项；碎片 {shards}->{pd.ShellShards}，念珠 {geo}->{pd.geo}");
+        }
+        catch (Exception e) { Log.Error($"[Tools] 补给异常: {e}"); }
     }
 }

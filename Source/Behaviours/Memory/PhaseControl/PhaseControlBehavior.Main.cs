@@ -32,8 +32,7 @@ namespace AnySilkBoss.Source.Behaviours.Memory
         private int _originalLayer = 11;             // 保存Boss原始图层（默认Enemies）
 
         // 大招事件标记
-        private bool _chargeComplete = false;
-        private bool _burstComplete = false;
+        private readonly BigBallSequence _ballSequence = new();
 
         // BOSS原始状态（用于大招期间调整和恢复）
         private float _originalBossZ = 0f;           // BOSS原始Z轴
@@ -67,7 +66,6 @@ namespace AnySilkBoss.Source.Behaviours.Memory
 
         // Web Strand Catch Effect 替身引用
         private GameObject? _webStrandCatchEffect;
-        private FsmGameObject? _fsmWebStrandCatchEffect;
 
         // 丝线缠绕动画相关
         private GameObject? _silkYankPrefab;  // Silk_yank原始物体引用
@@ -80,98 +78,42 @@ namespace AnySilkBoss.Source.Behaviours.Memory
         private FsmFloat? _fsmHeroX;
         private FsmFloat? _fsmHeroY;
 
-        // 小骑士MOD适配：全局Hero变量缓存
-        private GameObject? _globalHero;
+        private void Start() => StartCoroutine(DelayedSetup());
 
-        private void Awake()
+        internal void StopForDeparture()
         {
-            // 初始化在Start中进行
-        }
-
-        private void Start()
-        {
-            StartCoroutine(DelayedSetup());
-            
-            // 尝试获取全局 Hero 变量（小骑士MOD适配）
-            TryGetGlobalHero();
+            StopAllCoroutines();
+            _ballSequence.Begin(null);
+            if (_currentBigSilkBall != null) _currentBigSilkBall.SetActive(false);
+            var attacks = _attackControlBehavior ?? GetComponent<MemoryAttackControlBehavior>();
+            if (attacks != null) attacks.StopForDeparture();
+            if (_bossControl != null && _bossControl.isActiveAndEnabled)
+            {
+                _bossControl.Fsm.KillDelayedEvents();
+                if (_bossControl.ActiveStateName != "Move Stop" && _phaseControl?.ActiveStateName != "Death Hit")
+                    _bossControl.SendEvent("MOVE STOP");
+            }
+            EventRegister.SendEvent("ATTACK CLEAR");
         }
 
         private void OnDisable()
         {
-            (_bigSilkBallManager ?? Managers.BigSilkBallManager.Instance)
+            ClimbLock.Release(this);
+            _attackControlBehavior?.StopClimbAttacks();
+            foreach (var strand in _silkYankClones)
+                if (strand != null) strand.SetActive(false);
+            if (_webStrandCatchEffect != null) _webStrandCatchEffect.SetActive(false);
+            (_bigSilkBallManager ?? BigSilkBallManager.Instance)
                 ?.ResetBigSilkBallPhaseEffects("memory phase control disabled");
         }
 
         private void OnDestroy()
         {
-            (_bigSilkBallManager ?? Managers.BigSilkBallManager.Instance)
+            ClimbLock.Release(this);
+            foreach (var strand in _silkYankClones)
+                if (strand != null) Destroy(strand);
+            (_bigSilkBallManager ?? BigSilkBallManager.Instance)
                 ?.ResetBigSilkBallPhaseEffects("memory phase control destroyed");
-        }
-
-        private void Update()
-        {
-            // 按T键打印全局Hero信息（调试用）
-            if (Input.GetKeyDown(KeyCode.T))
-            {
-                PrintGlobalHeroInfo();
-            }
-        }
-
-        /// <summary>
-        /// 尝试获取全局 Hero 变量（小骑士MOD适配）
-        /// </summary>
-        private void TryGetGlobalHero()
-        {
-            try
-            {
-                var heroVar = FsmVariables.GlobalVariables.GetFsmGameObject("Hero");
-                if (heroVar != null && heroVar.Value != null)
-                {
-                    _globalHero = heroVar.Value;
-                    Log.Info($"[PhaseControl] 获取到全局 Hero: {_globalHero.name}");
-                }
-                else
-                {
-                    Log.Warn("[PhaseControl] 全局 Hero 变量为空");
-                }
-            }
-            catch (System.Exception ex)
-            {
-                Log.Error($"[PhaseControl] 获取全局 Hero 失败: {ex.Message}");
-            }
-        }
-
-        /// <summary>
-        /// 打印全局 Hero 信息（按T键触发）
-        /// </summary>
-        private void PrintGlobalHeroInfo()
-        {
-            // 每次按T都重新获取，以便检测变化
-            TryGetGlobalHero();
-
-            if (_globalHero == null)
-            {
-                Log.Info("[PhaseControl] 全局 Hero 为空");
-                return;
-            }
-
-            Log.Info($"========== 全局 Hero 信息 ==========");
-            Log.Info($"名称: {_globalHero.name}");
-            Log.Info($"位置: {_globalHero.transform.position}");
-            Log.Info($"Layer: {_globalHero.layer} ({LayerMask.LayerToName(_globalHero.layer)})");
-            Log.Info($"激活状态: {_globalHero.activeSelf}");
-            
-            var components = _globalHero.GetComponents<Component>();
-            Log.Info($"组件数量: {components.Length}");
-            Log.Info("组件列表:");
-            foreach (var comp in components)
-            {
-                if (comp != null)
-                {
-                    Log.Info($"  - {comp.GetType().Name}");
-                }
-            }
-            Log.Info($"=====================================");
         }
 
         /// <summary>
@@ -191,6 +133,7 @@ namespace AnySilkBoss.Source.Behaviours.Memory
             GetComponents();
             GetBigSilkBallManager();
             GetBossControlFSM();
+            RouteDreamVictory();
             ModifyPhaseBehavior();
             AddBigSilkBallStates();
             AddClimbPhaseStates();
@@ -199,6 +142,108 @@ namespace AnySilkBoss.Source.Behaviours.Memory
             _phaseControl.Fsm.InitData();
             _phaseControl.FsmVariables.Init();
             yield return null;
+        }
+
+        /// <summary>
+        /// 只改梦境这一个房间的 FSM。保留原版击破、镜头和第一段聚集，跳过图鉴、配送损失和剧情结局。
+        /// </summary>
+        private void RouteDreamVictory()
+        {
+            var hit = FindState(_phaseControl, "Death Hit");
+            if (hit == null)
+            {
+                Log.Error("[Guard] 无法识别梦境胜利入口，结束本场");
+                MemoryManager.Instance?.TriggerExitMemory();
+                return;
+            }
+            var safe = hit.Actions.Where(a =>
+                a is FaceObjectV2 or SetVelocity2d or Tk2dPlayAnimation or PlayAudioEvent or SetInvincible or Wait ||
+                a is CreateObject fx && fx.gameObject?.Value != null && fx.gameObject.Value.name == "Boss Death FinalHit" ||
+                a is SendEventToRegister clear && clear.eventName?.Value is "ATTACK CLEAR" or "SILK STAGGERED" ||
+                a is SendEventByName send && (send.sendEvent.Value == "MOVE STOP" ||
+                    send.sendEvent.Value == "ATTACK STOP" || send.sendEvent.Value == "BigShake" ||
+                    send.sendEvent.Value == "DEATH PT1")).ToList();
+            safe.Add(new CallMethod
+            {
+                behaviour = new FsmObject { Value = this },
+                methodName = new FsmString { Value = nameof(BeginDreamVictory) },
+                parameters = new FsmVar[0]
+            });
+            // 先断开原版 Death Type。即使 DLC 再改结构，也不能误进普通或诅咒结局。
+            hit.Transitions = System.Array.Empty<FsmTransition>();
+            hit.Actions = safe.ToArray();
+            try
+            {
+                var root = _bossScene?.transform.Find("Death Sequence");
+                var sequence = root == null ? null : FSMUtility.LocateMyFSM(root.gameObject, "Control");
+                var start = FindState(_phaseControl, "Start Death Sequence");
+                if (sequence == null || start == null || !PrepareFirstBind(sequence))
+                {
+                    Log.Warn("[Memory] 终局结构不完整，击破后仅等待聚集按键");
+                    return;
+                }
+                _deathSequence = sequence;
+                SetFinishedTransition(hit, start);
+                Log.Info("[Memory] 已接入原版首次聚集演出");
+            }
+            catch (System.Exception ex) { Log.Warn($"[Memory] 终局适配失败，改为等待聚集按键: {ex.Message}"); }
+        }
+
+        private PlayMakerFSM? _deathSequence;
+
+        private static bool PrepareFirstBind(PlayMakerFSM sequence)
+        {
+            var idle = FindState(sequence, "Idle");
+            var slash = FindState(sequence, "Death Slashes Up");
+            var pre = FindState(sequence, "Pre Bindable");
+            var prompt = FindState(sequence, "Snare Prompt");
+            var ready = FindState(sequence, "Ready 1");
+            var bind = FindState(sequence, "Bind 1");
+            var burst = FindState(sequence, "Bind Burst 1");
+            if (idle == null || slash == null || pre == null || prompt == null ||
+                ready == null || bind == null || burst == null) return false;
+
+            var start = idle.Transitions.FirstOrDefault(t => t.EventName == "DEATH START");
+            var reminder = prompt.Actions.OfType<ShowControlReminderSingleGroup>().FirstOrDefault();
+            var cast = reminder?.Groups?.FirstOrDefault(g => g.Button?.Value is GlobalEnums.HeroActionButton.CAST);
+            var listen = ready.Actions.OfType<ListenForCast>().FirstOrDefault(a => a.Enabled);
+            if (start == null || reminder == null || !reminder.Enabled || cast == null ||
+                listen?.wasPressed?.Name != "BIND" || listen.stateEntryOnly) return false;
+
+            // 跳过 Path Check 对玩家无敌字段的写入，保护和锁控统一由 MemoryManager 配对释放。
+            sequence.Fsm.GlobalTransitions = sequence.Fsm.GlobalTransitions.Where(t => t.EventName != "TEST NEXT SCENE").ToArray();
+            idle.Transitions = new[] { CreateTransition(start.FsmEvent, slash) };
+            slash.Actions = slash.Actions.Where(a => a is not HutongGames.PlayMaker.Actions.SetPlayerDataBool).ToArray();
+
+            // 原版双提示还包含弹琴结局。只显示当前设备绑定的聚集键，按下沿由原版 ListenForCast 读取。
+            pre.Actions = pre.Actions.Where(a => a is not SendEventToRegister).ToArray();
+            SetFinishedTransition(pre, prompt);
+            reminder.Groups = new[] { cast };
+            reminder.FadeInDelay.Value = 0f;
+            SetFinishedTransition(prompt, ready);
+            ready.Actions = ready.Actions.Where(a => a is not SendEventToRegister).ToArray();
+            ready.Transitions = new[] { CreateTransition(listen.wasPressed, bind) };
+
+            // 第一次吸收动画完成后保留闪光和停顿，不加丝、不回血、不再循环，也不解锁后续结局。
+            bind.Actions = bind.Actions.Where(a => a is not (IntAdd or IntCompare)).ToArray();
+            SetFinishedTransition(bind, burst);
+            burst.Actions = burst.Actions.Where(a => a is not (BoolTest or AddSilk or CallMethodProper or SetBoolValue)).ToArray();
+            var done = CreateAndAddState(sequence, MemoryManager.VictoryComplete);
+            done.Actions = System.Array.Empty<FsmStateAction>();
+            SetFinishedTransition(burst, done);
+            return true;
+        }
+
+        public void BeginDreamVictory()
+        {
+            if (DeathManager.Retrying || MemoryManager.Exiting || !MemoryManager.InArena)
+            {
+                // 同帧互杀时优先让已有的重试流程完成，不再播放隐藏本体的终局动作。
+                var hit = FindState(_phaseControl, "Death Hit");
+                if (hit != null) hit.Transitions = System.Array.Empty<FsmTransition>();
+                return;
+            }
+            MemoryManager.Instance?.BeginVictory(_deathSequence);
         }
 
         /// <summary>
@@ -222,7 +267,7 @@ namespace AnySilkBoss.Source.Behaviours.Memory
             {
                 // 创建新的FsmInt变量
                 _currentPhase = new FsmInt("CurrentPhase");
-                _currentPhase.Value = 0;
+                _currentPhase.Value = 1;
 
                 // 添加到FSM变量列表
                 var intVars = _phaseControl.FsmVariables.IntVariables.ToList();
@@ -339,7 +384,6 @@ namespace AnySilkBoss.Source.Behaviours.Memory
                 if (catchEffectTf != null)
                 {
                     _webStrandCatchEffect = catchEffectTf.gameObject;
-                    _fsmWebStrandCatchEffect = new FsmGameObject("WebStrandCatchEffect") { Value = _webStrandCatchEffect };
                     Log.Info("成功获取 Web Strand Catch Effect");
                 }
                 else
@@ -542,6 +586,13 @@ namespace AnySilkBoss.Source.Behaviours.Memory
                     setValue = new FsmInt(phase),
                     everyFrame = false
                 });
+                if (phase == 4)
+                    filteredActions.Add(new CallMethod
+                    {
+                        behaviour = new FsmObject { Value = this },
+                        methodName = new FsmString { Value = nameof(ResumeAfterClimb) },
+                        parameters = new FsmVar[0]
+                    });
                 setState.Actions = filteredActions.ToArray();
                 Log.Info($"{stateName} 状态已添加地刺触发逻辑（SetFsmBool）");
             }
@@ -728,12 +779,24 @@ namespace AnySilkBoss.Source.Behaviours.Memory
 
             Log.Info($"Boss回血：{healAmount}");
         }
+        // Set P4 的两个 CurrentPhase 都写入之后，才补足本阶段地刺。
+        public void ResumeAfterClimb()
+        {
+            if (!MemoryManager.InArena || MemoryManager.Exiting || DeathManager.Retrying ||
+                !MemorySpikeFloorBehavior.IsSpikeSystemPaused) return;
+            var floors = _bossScene?.transform.Find("Spike Floors")?.gameObject;
+            MemorySpikeFloorBehavior.ResumeSpikeSystem(floors, 4);
+            var pending = _attackControl?.FsmVariables.FindFsmBool("SpikeAttackPending");
+            if (floors != null && pending != null) pending.Value = false;
+        }
+
         /// <summary>
         /// 暂停地刺系统（供 FSM CallMethod 调用）
         /// </summary>
-        public void PauseSpike(int phase)
+        public void PauseSpike()
         {
-            MemorySpikeFloorBehavior.PauseSpikeSystem(phase);
+            int phase = _attackControl?.FsmVariables.FindFsmInt("CurrentPhase")?.Value ?? 0;
+            MemorySpikeFloorBehavior.PauseSpikeSystem(phase > 0 ? phase : Mathf.Max(1, _currentPhase?.Value ?? 1));
         }
     }
 }

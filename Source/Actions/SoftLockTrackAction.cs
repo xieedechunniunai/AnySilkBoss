@@ -394,7 +394,7 @@ namespace AnySilkBoss.Source.Actions
                 return targetGameObject.Value.transform;
             }
 
-            var heroController = Object.FindFirstObjectByType<HeroController>();
+            var heroController = HeroController.instance;
             return heroController?.transform;
         }
 

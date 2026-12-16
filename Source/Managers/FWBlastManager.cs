@@ -60,6 +60,8 @@ namespace AnySilkBoss.Source.Managers
 
         /// <summary>正在初始化标志</summary>
         private bool _initializing = false;
+        private readonly Dictionary<GameObject, int> _issued = new();
+        private int _nextGeneration;
 
         /// <summary>AssetManager 引用</summary>
         private AssetManager? _assetManager;
@@ -96,12 +98,12 @@ namespace AnySilkBoss.Source.Managers
         #endregion
 
         #region 场景管理
-        private void OnSceneLoaded(Scene scene, LoadSceneMode mode)
+        private int? _attachedScene;
+        internal void OnSceneLoaded(Scene scene, LoadSceneMode mode)
         {
-            if (scene.name != BOSS_SCENE_NAME)
-            {
-                return;
-            }
+            if (scene.name != BOSS_SCENE_NAME || _attachedScene == scene.handle) return;
+            _attachedScene = scene.handle;
+
 
             Log.Info($"[FWBlastManager] 检测到 BOSS 场景 {scene.name}，开始初始化...");
             StartCoroutine(Initialize());
@@ -143,6 +145,12 @@ namespace AnySilkBoss.Source.Managers
 
             // 1. 获取 AssetManager 并加载预制体
             yield return LoadPrefabFromAssetManager();
+            if (_bombBlastPrefab == null || _blastAnimatorController == null)
+            {
+                _initializing = false;
+                Log.Error("[FWBlastManager] 爆炸资源缺失，跳过本场预热");
+                yield break;
+            }
 
             // 2. 创建对象池容器
             CreatePoolContainer();
@@ -372,6 +380,7 @@ namespace AnySilkBoss.Source.Managers
 
             GameObject? obj = null;
 
+            _bombBlastPool.RemoveAll(item => item == null);
             if (_bombBlastPool.Count > 0)
             {
                 obj = _bombBlastPool[_bombBlastPool.Count - 1];
@@ -383,6 +392,7 @@ namespace AnySilkBoss.Source.Managers
                 Log.Debug("[FWBlastManager] Bomb Blast 池为空，创建新实例");
             }
 
+            if (obj != null) _issued[obj] = ++_nextGeneration;
             return obj;
         }
 
@@ -433,7 +443,7 @@ namespace AnySilkBoss.Source.Managers
             ActivateBombBlast(obj);
 
             // 下一帧发送 START_NORMAL 事件（等待 FSM 进入 Mode Select 状态）
-            StartCoroutine(SendStartEventNextFrame(obj, "START_NORMAL"));
+            StartCoroutine(SendStartEventNextFrame(obj, _issued[obj], "START_NORMAL"));
 
             Log.Debug($"[FWBlastManager] Bomb Blast 已生成 at {position}, size={size}, ring={spawnSilkBallRing}, reverseAccel={useReverseAccelMode}");
             return obj;
@@ -486,7 +496,7 @@ namespace AnySilkBoss.Source.Managers
             ActivateBombBlast(obj);
 
             // 下一帧发送 START_MOVE 事件（等待 FSM 进入 Mode Select 状态）
-            StartCoroutine(SendStartEventNextFrame(obj, "START_MOVE"));
+            StartCoroutine(SendStartEventNextFrame(obj, _issued[obj], "START_MOVE"));
 
             Log.Debug($"[FWBlastManager] 移动模式 Bomb Blast 已生成 at {position}, 目标={moveTarget?.name}, 速度={moveMaxSpeed}");
             return obj;
@@ -495,7 +505,7 @@ namespace AnySilkBoss.Source.Managers
         /// <summary>
         /// 等待 FSM 进入 Mode Select 状态后发送启动事件
         /// </summary>
-        private IEnumerator SendStartEventNextFrame(GameObject obj, string eventName)
+        private IEnumerator SendStartEventNextFrame(GameObject obj, int generation, string eventName)
         {
             if (obj == null) yield break;
 
@@ -510,7 +520,8 @@ namespace AnySilkBoss.Source.Managers
                 yield return null;
                 waitedFrames++;
 
-                if (obj == null || !obj.activeInHierarchy) yield break;
+                if (obj == null || !obj.activeInHierarchy ||
+                    !_issued.TryGetValue(obj, out int id) || generation != id) yield break;
 
                 // 检查是否已进入 Mode Select 状态
                 if (fsm.ActiveStateName == "Mode Select")
@@ -534,7 +545,7 @@ namespace AnySilkBoss.Source.Managers
         /// </summary>
         public void RecycleBombBlast(GameObject? obj)
         {
-            if (obj == null || _poolContainer == null)
+            if (obj == null || _poolContainer == null || !_issued.Remove(obj))
             {
                 return;
             }
@@ -581,16 +592,9 @@ namespace AnySilkBoss.Source.Managers
         /// </summary>
         public void RecycleAllBombBlasts()
         {
-            var activeObjects = FindObjectsByType<GameObject>(FindObjectsSortMode.None);
-            foreach (var obj in activeObjects)
-            {
-                if (obj.name.Contains("First Weaver Bomb Blast") && 
-                    obj.activeInHierarchy && 
-                    obj.transform.parent != _poolContainer?.transform)
-                {
-                    RecycleBombBlast(obj);
-                }
-            }
+            foreach (var obj in new List<GameObject>(_issued.Keys))
+                if (obj != null) RecycleBombBlast(obj);
+            _issued.Clear();
         }
         #endregion
 
@@ -600,6 +604,9 @@ namespace AnySilkBoss.Source.Managers
             Log.Info("[FWBlastManager] 开始清理对象池...");
 
             StopAllCoroutines();
+            foreach (var obj in _issued.Keys)
+                if (obj != null) Destroy(obj);
+            _issued.Clear();
 
             foreach (var obj in _bombBlastPool)
             {

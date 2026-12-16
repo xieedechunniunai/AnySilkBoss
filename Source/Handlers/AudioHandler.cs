@@ -1,4 +1,5 @@
 using System;
+using System.Collections;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
@@ -10,256 +11,141 @@ using AnySilkBoss.Source.Tools;
 
 namespace AnySilkBoss.Source.Handlers;
 
-/// <summary>
-/// 音频替换处理器
-/// 从 DLL 所在目录的 Audio 文件夹加载并替换游戏内音频
-/// </summary>
-[HarmonyPatch]
 public static class AudioHandler
 {
-    private static readonly string[] SupportedAudioExtensions = { ".flac", ".wav", ".mp3", ".ogg" };
+    private static readonly string[] Names = { "H191-09 SILK A", "H191-14 SILK B" };
+    private static readonly Dictionary<string, AudioClip> Tracks = new(StringComparer.OrdinalIgnoreCase);
+    private static readonly Dictionary<AudioSource, (AudioClip Original, AudioClip Replacement)> Changed = new();
+    private static bool _restoring;
 
-    /// <summary>
-    /// 已加载的替换音频缓存
-    /// Key: 原始音频名称, Value: 替换后的 AudioClip
-    /// </summary>
-    private static readonly Dictionary<string, AudioClip> LoadedClips = new();
-
-    /// <summary>
-    /// Audio 文件夹路径（DLL 所在目录下的 Audio 文件夹）
-    /// </summary>
-    public static string PluginDirectory => Path.GetDirectoryName(Assembly.GetExecutingAssembly().Location) ?? "";
-
-    public static string AudioFolder => Path.Combine(PluginDirectory, "Audio");
-
-    /// <summary>
-    /// 应用 Harmony 补丁
-    /// </summary>
     public static void ApplyPatches(Harmony harmony)
     {
-        // Patch AudioSource.PlayHelper
-        harmony.Patch(
-            AccessTools.Method(typeof(AudioSource), nameof(AudioSource.PlayHelper),
-                new[] { typeof(AudioSource), typeof(ulong) }),
-            prefix: new HarmonyMethod(typeof(AudioHandler), nameof(PlayHelperPatch))
-        );
+        void Patch(MethodInfo target, string prefix)
+        {
+            if (target == null) throw new MissingMethodException($"AudioSource hook {prefix}");
+            harmony.Patch(target, prefix: new HarmonyMethod(typeof(AudioHandler), prefix));
+        }
 
-        // Patch AudioSource.PlayOneShotHelper
-        harmony.Patch(
-            AccessTools.Method(typeof(AudioSource), nameof(AudioSource.PlayOneShotHelper),
-                new[] { typeof(AudioSource), typeof(AudioClip), typeof(float) }),
-            prefix: new HarmonyMethod(typeof(AudioHandler), nameof(PlayOneShotHelperPatch))
-        );
-
-        // Patch AudioSource.clip setter
-        harmony.Patch(
-            AccessTools.PropertySetter(typeof(AudioSource), nameof(AudioSource.clip)),
-            postfix: new HarmonyMethod(typeof(AudioHandler), nameof(ClipSetterPatch))
-        );
-
-        Log.Info("[AudioHandler] Harmony 补丁已应用");
+        Patch(AccessTools.PropertySetter(typeof(AudioSource), nameof(AudioSource.clip)), nameof(Assign));
+        Patch(AccessTools.Method(typeof(AudioSource), "PlayHelper", new[] { typeof(AudioSource), typeof(ulong) }), nameof(Play));
+        Patch(AccessTools.Method(typeof(AudioSource), "Play", new[] { typeof(double) }), nameof(Scheduled));
+        Patch(AccessTools.Method(typeof(AudioSource), "PlayOneShotHelper",
+            new[] { typeof(AudioSource), typeof(AudioClip), typeof(float) }), nameof(OneShot));
     }
 
-    /// <summary>
-    /// 初始化：确保 Audio 文件夹存在
-    /// </summary>
-    public static void Initialize()
+    // 只读内嵌资源，在 Unity 临时目录中解码，插件目录可以只读、改名或没有 Audio 子目录。
+    private static UnityWebRequest Open(string track, out string? path)
     {
-        try
+        var assembly = typeof(AudioHandler).Assembly;
+        path = null;
+        string? key = assembly.GetManifestResourceNames().SingleOrDefault(n =>
+            n.EndsWith("." + track + ".ogg", StringComparison.OrdinalIgnoreCase));
+        if (key == null) throw new FileNotFoundException("编译时未嵌入此曲目");
+        using var input = assembly.GetManifestResourceStream(key) ?? throw new FileNotFoundException(key);
+        string dir = Path.Combine(Application.temporaryCachePath, "AnySilkBoss");
+        Directory.CreateDirectory(dir);
+        string file = Path.Combine(dir, Path.GetRandomFileName() + ".ogg");
+        using (var output = new FileStream(file, FileMode.CreateNew, FileAccess.Write, FileShare.None))
         {
-            // 确保 Audio 目录存在
-            if (!Directory.Exists(AudioFolder))
-            {
-                Directory.CreateDirectory(AudioFolder);
-                Log.Info($"[AudioHandler] 创建 Audio 文件夹: {AudioFolder}");
-            }
-            else
-            {
-                // 列出已有的音频文件
-                var audioFiles = Directory.GetFiles(AudioFolder, "*.*", SearchOption.AllDirectories)
-                    .Where(f => IsAudioFile(f))
-                    .ToList();
+            path = file;
+            input.CopyTo(output);
+        }
+        var request = UnityWebRequestMultimedia.GetAudioClip(new Uri(path).AbsoluteUri, AudioType.OGGVORBIS);
+        request.timeout = 15;
+        return request;
+    }
 
-                Log.Info($"[AudioHandler] Audio 文件夹: {AudioFolder}");
-                Log.Info($"[AudioHandler] 发现 {audioFiles.Count} 个音频文件:");
-                foreach (var file in audioFiles)
+    internal static IEnumerator Preload()
+    {
+        foreach (string track in Names)
+        {
+            if (Tracks.TryGetValue(track, out var existing) && existing != null) continue;
+            UnityWebRequest? request = null;
+            string? path = null;
+            try
+            {
+                UnityWebRequestAsyncOperation operation;
+                try
                 {
-                    Log.Info($"  - {Path.GetFileName(file)}");
+                    request = Open(track, out path);
+                    operation = request.SendWebRequest();
+                }
+                catch (Exception ex)
+                {
+                    Log.Warn($"[Music] {track} 打开失败，保留原曲: {ex.Message}");
+                    continue;
+                }
+
+                yield return operation;
+                try
+                {
+                    if (request.result != UnityWebRequest.Result.Success) throw new IOException(request.error);
+                    var clip = DownloadHandlerAudioClip.GetContent(request);
+                    if (clip == null || clip.samples == 0) throw new InvalidDataException(track);
+                    clip.name = "AnySilkBoss " + track;
+                    clip.hideFlags = HideFlags.DontUnloadUnusedAsset;
+                    Tracks[track] = clip;
+                    Log.Info($"[Music] 已加载 {track} {clip.length:F1}s");
+                }
+                catch (Exception ex) { Log.Warn($"[Music] {track} 解码失败，保留原曲: {ex.Message}"); }
+            }
+            finally
+            {
+                request?.Dispose();
+                if (path != null)
+                {
+                    try { File.Delete(path); }
+                    catch (Exception e) { Log.Warn($"[Music] 临时文件清理失败: {e.Message}"); }
                 }
             }
-
-            Log.Info("[AudioHandler] 初始化完成");
-        }
-        catch (Exception ex)
-        {
-            Log.Error($"[AudioHandler] 初始化失败: {ex.Message}");
         }
     }
 
-    /// <summary>
-    /// 检查是否是支持的音频文件
-    /// </summary>
-    private static bool IsAudioFile(string path)
+    private static bool Enabled => !_restoring && Plugin.IsInBossRoom && Tracks.Count > 0;
+
+    private static void Play(AudioSource __0) => Scheduled(__0);
+    private static void Scheduled(AudioSource __instance)
     {
-        string ext = Path.GetExtension(path).ToLowerInvariant();
-        return SupportedAudioExtensions.Contains(ext);
+        if (!Enabled || __instance == null) return;
+        var clip = __instance.clip;
+        if (clip != null && Tracks.ContainsKey(clip.name))
+            __instance.clip = clip; // 统一由 setter 前缀替换并记录原曲
     }
 
-    /// <summary>
-    /// PlayHelper 前缀补丁
-    /// </summary>
-    public static void PlayHelperPatch(AudioSource source, ulong delay)
+    private static void Assign(AudioSource __instance, ref AudioClip __0)
     {
-        if (source?.clip != null)
-        {
-            TryReplaceClip(source);
-        }
+        if (!Enabled || __instance == null || __0 == null ||
+            !Tracks.TryGetValue(__0.name, out var clip) || clip == null) return;
+        Changed[__instance] = (__0, clip);
+        Log.Info($"[Music] 播放 {__0.name}");
+        __0 = clip;
     }
 
-    /// <summary>
-    /// PlayOneShotHelper 前缀补丁
-    /// </summary>
-    public static void PlayOneShotHelperPatch(AudioSource source, ref AudioClip clip, float volumeScale)
+    private static void OneShot(ref AudioClip __1)
     {
-        if (clip != null)
-        {
-            TryReplaceClip(ref clip);
-        }
+        if (Enabled && __1 != null && Tracks.TryGetValue(__1.name, out var clip) && clip != null)
+            __1 = clip;
     }
 
-    /// <summary>
-    /// clip setter 后缀补丁
-    /// </summary>
-    public static void ClipSetterPatch(AudioSource __instance, AudioClip value)
+    internal static void Restore(bool unload = false)
     {
-        if (value != null && !value.name.StartsWith("ANYSILKBOSS_"))
-        {
-            TryReplaceClip(__instance);
-        }
-    }
-
-    /// <summary>
-    /// 尝试替换 AudioSource 的 clip
-    /// </summary>
-    private static void TryReplaceClip(AudioSource source)
-    {
-        if (source?.clip == null) return;
-
-        string clipName = source.clip.name.Replace("ANYSILKBOSS_", "");
-
-        // 先检查缓存
-        if (LoadedClips.TryGetValue(clipName, out var cached))
-        {
-            source.clip = cached;
-            return;
-        }
-
-        // 尝试从文件加载
-        var loadedClip = LoadAudioClip(clipName);
-        if (loadedClip != null)
-        {
-            LoadedClips[clipName] = loadedClip;
-            source.clip = loadedClip;
-        }
-    }
-
-    /// <summary>
-    /// 尝试替换 AudioClip 引用
-    /// </summary>
-    private static void TryReplaceClip(ref AudioClip clip)
-    {
-        if (clip == null) return;
-
-        string clipName = clip.name.Replace("ANYSILKBOSS_", "");
-
-        // 先检查缓存
-        if (LoadedClips.TryGetValue(clipName, out var cached))
-        {
-            clip = cached;
-            return;
-        }
-
-        // 尝试从文件加载
-        var loadedClip = LoadAudioClip(clipName);
-        if (loadedClip != null)
-        {
-            LoadedClips[clipName] = loadedClip;
-            clip = loadedClip;
-        }
-    }
-
-    /// <summary>
-    /// 根据音频名称从 Audio 文件夹加载音频
-    /// </summary>
-    private static AudioClip? LoadAudioClip(string clipName)
-    {
-        string? filePath = GetAudioFilePath(clipName);
-        if (string.IsNullOrEmpty(filePath))
-            return null;
-
+        _restoring = true;
         try
         {
-            string url = "file:///" + Uri.EscapeUriString(filePath.Replace("\\", "/"));
-            var request = UnityWebRequestMultimedia.GetAudioClip(url, AudioType.UNKNOWN);
-            var operation = request.SendWebRequest();
-
-            // 同步等待
-            while (!operation.isDone) { }
-
-            if (request.result != UnityWebRequest.Result.Success)
+            foreach (var entry in Changed)
             {
-                Log.Error($"[AudioHandler] 加载音频失败 {filePath}: {request.error}");
-                return null;
+                // 跨场景的音源可能已被原版或其他模组接管。仅撤销仍然指向本次替换曲的赋值。
+                if (entry.Key == null || entry.Key.clip != entry.Value.Replacement) continue;
+                entry.Key.Stop();
+                entry.Key.clip = entry.Value.Original;
             }
-
-            var clip = DownloadHandlerAudioClip.GetContent(request);
-            clip.name = "ANYSILKBOSS_" + clipName;
-            Log.Info($"[AudioHandler] 已加载并替换音频: {clipName}");
-            return clip;
-        }
-        catch (Exception ex)
-        {
-            Log.Error($"[AudioHandler] 加载音频异常 {filePath}: {ex.Message}");
-            return null;
-        }
-    }
-
-    /// <summary>
-    /// 查找匹配的音频文件路径
-    /// </summary>
-    private static string? GetAudioFilePath(string clipName)
-    {
-        var audioFolderMatch = FindAudioFile(AudioFolder, clipName, SearchOption.AllDirectories);
-        if (!string.IsNullOrEmpty(audioFolderMatch))
-        {
-            return audioFolderMatch;
-        }
-
-        var pluginDirectoryMatch = FindAudioFile(PluginDirectory, clipName, SearchOption.TopDirectoryOnly);
-        if (!string.IsNullOrEmpty(pluginDirectoryMatch))
-        {
-            return pluginDirectoryMatch;
-        }
-
-        return null;
-    }
-
-    private static string? FindAudioFile(string directory, string clipName, SearchOption searchOption)
-    {
-        if (string.IsNullOrEmpty(directory) || !Directory.Exists(directory))
-        {
-            return null;
-        }
-
-        foreach (var extension in SupportedAudioExtensions)
-        {
-            var files = Directory.GetFiles(directory, $"{clipName}{extension}", searchOption);
-            if (files.Any())
+            Changed.Clear();
+            if (unload)
             {
-                return files.First();
+                foreach (var track in Tracks.Values) if (track != null) UnityEngine.Object.Destroy(track);
+                Tracks.Clear();
             }
         }
-
-        return null;
+        finally { _restoring = false; }
     }
 }

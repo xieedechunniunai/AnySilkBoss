@@ -81,7 +81,6 @@ namespace AnySilkBoss.Source.Behaviours.Memory
         private SilkBallManager? _silkBallManager;
         private FsmFloat? _sizeVar;
         private bool _fsmPatched = false;
-        private bool _isActive = false;
         #endregion
 
         #region 生命周期
@@ -102,17 +101,6 @@ namespace AnySilkBoss.Source.Behaviours.Memory
             }
         }
 
-        private void OnEnable()
-        {
-            _isActive = true;
-            // 移动模式的参数更新在 ConfigureMoveMode 中完成
-            // FSM 结构已经在 PatchForMoveMode 中一次性创建好，不需要每次激活都修改
-        }
-
-        private void OnDisable()
-        {
-            _isActive = false;
-        }
         #endregion
 
         #region 公共方法
@@ -696,7 +684,7 @@ namespace AnySilkBoss.Source.Behaviours.Memory
             float spawnRadius = 1f;  // 丝球生成时距离圆心的距离
 
             // 保存生成的丝球和它们的方向
-            var silkBalls = new List<(SilkBallBehavior ball, Vector2 direction)>();
+            var silkBalls = new List<(SilkBallBehavior ball, int generation, Vector2 direction)>();
 
             // 第一阶段：生成所有丝球（处于 Prepare 状态）
             for (int i = 0; i < silkBallCount; i++)
@@ -720,7 +708,7 @@ namespace AnySilkBoss.Source.Behaviours.Memory
 
                 if (silkBall != null)
                 {
-                    silkBalls.Add((silkBall, direction));
+                    silkBalls.Add((silkBall, silkBall.Generation, direction));
 
                     // 初始化丝球的 Rigidbody
                     var rb = silkBall.GetComponent<Rigidbody2D>();
@@ -750,11 +738,10 @@ namespace AnySilkBoss.Source.Behaviours.Memory
             yield return new WaitForSeconds(releaseDelay);
 
             // 第三阶段：释放所有丝球
-            foreach (var (silkBall, direction) in silkBalls)
+            foreach (var (silkBall, generation, direction) in silkBalls)
             {
-                if (silkBall == null || !silkBall.isActive) continue;
+                if (silkBall == null || !silkBall.IsCurrent(generation)) continue;
 
-                var fsm = silkBall.GetComponent<PlayMakerFSM>();
                 var rb = silkBall.GetComponent<Rigidbody2D>();
 
                 if (useReverseAccelMode)
@@ -778,11 +765,7 @@ namespace AnySilkBoss.Source.Behaviours.Memory
                     // 配置丝球为直线飞行模式：acceleration=0，chaseTime=6s
                     silkBall.acceleration = 0f;
                     silkBall.chaseTime = 6f;
-                    // 通过 SILK BALL RELEASE 进入 Chase Hero 状态
-                    if (fsm != null)
-                    {
-                        fsm.SendEvent("SILK BALL RELEASE");
-                    }
+                    silkBall.Release(generation);
                 }
             }
 

@@ -47,7 +47,7 @@ namespace AnySilkBoss.Source.Actions
         #region 旋转配置
         /// <summary>true=让物体始终朝向/背向圆心</summary>
         public FsmBool? rotateToFaceCenter;
-        /// <summary>true=针尖朝外（背向圆心）；false=针尖朝内（朝向圆心）</summary>
+        /// <summary>物体局部 +X 是否朝外。Finger Blade 针尖位于 -X。</summary>
         public FsmBool? pointOutward;
         /// <summary>基础旋转偏移角度（度）</summary>
         public FsmFloat? rotationOffset;
@@ -135,6 +135,7 @@ namespace AnySilkBoss.Source.Actions
             }
 
             _selfTransform = Owner.transform;
+            Tools.BladeMotion.Detach(_selfTransform);
             _resolvedTarget = ResolveTarget();
             if (_resolvedTarget == null)
             {
@@ -288,8 +289,9 @@ namespace AnySilkBoss.Source.Actions
                 return targetGameObject.Value.transform;
             }
 
-            var heroController = Object.FindFirstObjectByType<HeroController>();
-            return heroController?.transform;
+            // 六根针同帧开始环绕。每次进状态读取当前角色，换场或换角后不沿用旧实例。
+            var hero = Managers.MemoryManager.GetCurrentHeroGameObject();
+            return hero != null ? hero.transform : null;
         }
 
         private void ZeroVelocity()

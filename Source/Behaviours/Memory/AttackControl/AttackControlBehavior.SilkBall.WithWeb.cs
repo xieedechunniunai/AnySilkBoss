@@ -63,12 +63,7 @@ namespace AnySilkBoss.Source.Behaviours.Memory
 
             _silkBallWebAttackState.Actions = new FsmStateAction[]
             {
-                new CallMethod
-                {
-                    behaviour = new FsmObject { Value = this },
-                    methodName = new FsmString("ExecuteSilkBallWithWebAttack") { Value = "ExecuteSilkBallWithWebAttack" },
-                    parameters = new FsmVar[0]
-                }
+                new CrossWebAction()
             };
 
             {
@@ -114,22 +109,75 @@ namespace AnySilkBoss.Source.Behaviours.Memory
             }
         }
 
-        public void ExecuteSilkBallWithWebAttack()
+        private sealed class CrossWebAction : FsmStateAction
         {
+            private MemoryAttackControlBehavior? _owner;
+
+            public override void OnEnter()
+            {
+                _owner = Owner.GetComponent<MemoryAttackControlBehavior>();
+                _owner.ExecuteSilkBallWithWebAttack();
+            }
+
+            public override void OnExit()
+            {
+                // 在后继招式接管头发和蓄力光效前清理，不能到下一帧才去关闭新招式的演出。
+                if (_owner != null) _owner.CancelCrossWeb();
+                _owner = null;
+            }
+        }
+
+        private readonly List<(SilkBallBehavior Ball, int Generation)> _crossBalls = new(2);
+        private readonly List<(SingleWebBehavior Web, int Generation)> _crossWebs = new(24);
+        private int _crossId;
+
+        private void ReleaseCrossWeb(bool interrupted)
+        {
+            if (interrupted)
+            {
+                foreach (var (web, generation) in _crossWebs)
+                {
+                    if (web == null || web.Generation != generation || !web.IsAttacking) continue;
+                    web.StopAttack();
+                    web.ResetCooldown();
+                }
+            }
+            foreach (var (ball, generation) in _crossBalls)
+                if (ball != null && ball.IsCurrent(generation) && (interrupted || ball.isPrepared))
+                    ball.RecycleToPool();
+            _crossWebs.Clear();
+            _crossBalls.Clear();
+        }
+
+        private void CancelCrossWeb()
+        {
+            // StopCoroutine 不保证运行 finally，先废弃旧序号，避免把完成事件发给下一轮。
+            ++_crossId;
             if (_silkBallWithWebAttackCoroutine != null)
             {
                 StopCoroutine(_silkBallWithWebAttackCoroutine);
-                _silkBallWithWebAttackCoroutine = null;
+                if (_naChargeEffect != null) _naChargeEffect.SetActive(false);
+                if (_silkHair != null)
+                    foreach (var hair in _silkHair.GetComponents<PlayMakerFSM>()) hair.SendEvent("IDLE");
             }
-
-            _silkBallWithWebAttackCoroutine = StartCoroutine(SilkBallWithWebAttackCoroutine());
+            _silkBallWithWebAttackCoroutine = null;
+            ReleaseCrossWeb(true);
         }
 
-        private IEnumerator SilkBallWithWebAttackCoroutine()
+        private void ExecuteSilkBallWithWebAttack()
+        {
+            CancelCrossWeb();
+            int id = _crossId;
+            var running = StartCoroutine(SilkBallWithWebAttackCoroutine(id));
+            if (_crossId == id) _silkBallWithWebAttackCoroutine = running;
+        }
+
+        private IEnumerator SilkBallWithWebAttackCoroutine(int id)
         {
             float attackDuration = 6f;
             float protectionDuration = 8f;
-            float startDelay = 0.5f;
+            // 旧版两次等待就绪各耗时约 0.5 秒。显式保留原有 1.5 秒预警，避免由池状态决定难度。
+            const float startDelay = 1.5f;
 
             try
             {
@@ -155,7 +203,7 @@ namespace AnySilkBoss.Source.Behaviours.Memory
                 Vector3 leftSpawn = heroPos + new Vector3(-8f, 6f, 0f);
                 Vector3 rightSpawn = heroPos + new Vector3(8f, 6f, 0f);
 
-                var silkBalls = new List<SilkBallBehavior?>();
+                var silkBalls = _crossBalls;
                 var webAngleOffsets = new Dictionary<SilkBallBehavior, float>();
                 float? firstOffset = null;
 
@@ -166,14 +214,14 @@ namespace AnySilkBoss.Source.Behaviours.Memory
                     chaseTime: attackDuration,
                     scale: 1.33f,
                     enableRotation: true,
-                    customTarget: heroTransform,
+                    customTarget: null,
                     ignoreWall: true,
                     canBeClearedByAttack:false
                 );
                 if (leftBall != null)
                 {
                     leftBall.StartProtectionTime(protectionDuration);
-                    silkBalls.Add(leftBall);
+                    silkBalls.Add((leftBall, leftBall.Generation));
 
                     float offset = Random.Range(0f, 90f);
                     webAngleOffsets[leftBall] = offset;
@@ -187,14 +235,14 @@ namespace AnySilkBoss.Source.Behaviours.Memory
                     chaseTime: attackDuration,
                     scale: 1.33f,
                     enableRotation: true,
-                    customTarget: heroTransform,
+                    customTarget: null,
                     ignoreWall: true,
                     canBeClearedByAttack:false
                 );
                 if (rightBall != null)
                 {
                     rightBall.StartProtectionTime(protectionDuration);
-                    silkBalls.Add(rightBall);
+                    silkBalls.Add((rightBall, rightBall.Generation));
 
                     float offset = Random.Range(0f, 90f);
                     if (firstOffset.HasValue)
@@ -204,22 +252,14 @@ namespace AnySilkBoss.Source.Behaviours.Memory
                     webAngleOffsets[rightBall] = offset;
                 }
 
-                // 确保 Prepare 状态里的 MarkAsPrepared 先执行完，再发 RELEASE
-                foreach (var ball in silkBalls)
-                {
-                    if (ball == null) continue;
-                    yield return WaitForSilkBallPrepared(ball, 0.5f);
-                }
-
-                // 生成后延迟一段时间，再开始追踪与丝网旋转
-                if (startDelay > 0f)
-                {
-                    yield return new WaitForSeconds(startDelay);
-                }
+                yield return new WaitForSeconds(startDelay);
+                if (_attackControlFsm == null || _attackControlFsm.ActiveStateName != "Silk Ball Web Attack")
+                    yield break;
                 _bossControlFsm!.Fsm.Event("MOVE START");
-                foreach (var ball in silkBalls)
+                foreach (var (ball, generation) in silkBalls)
                 {
-                    ball?.SendFsmEvent("SILK BALL RELEASE");
+                    if (ball != null && ball.IsCurrent(generation) && !ball.Release(generation))
+                        ball.RecycleToPool();
                 }
 
                 float elapsed = 0f;
@@ -231,9 +271,9 @@ namespace AnySilkBoss.Source.Behaviours.Memory
                 while (elapsed < attackDuration)
                 {
                     bool isFirstBall = true;
-                    foreach (var ball in silkBalls)
+                    foreach (var (ball, generation) in silkBalls)
                     {
-                        if (ball == null) continue;
+                        if (ball == null || !ball.IsCurrent(generation)) continue;
 
                         float offset = 0f;
                         webAngleOffsets.TryGetValue(ball, out offset);
@@ -251,27 +291,16 @@ namespace AnySilkBoss.Source.Behaviours.Memory
             }
             finally
             {
-                _silkBallWithWebAttackCoroutine = null;
-
-                if (_naChargeEffect != null)
+                if (id == _crossId)
                 {
-                    _naChargeEffect.SetActive(false);
+                    ++_crossId;
+                    _silkBallWithWebAttackCoroutine = null;
+                    bool active = _attackControlFsm != null && _attackControlFsm.ActiveStateName == "Silk Ball Web Attack";
+                    ReleaseCrossWeb(!active);
+                    if (_naChargeEffect != null) _naChargeEffect.SetActive(false);
+                    if (active && _silkBallWithWebAttackDoneEvent != null)
+                        _attackControlFsm!.Fsm.Event(_silkBallWithWebAttackDoneEvent);
                 }
-
-                if (_attackControlFsm != null && _silkBallWithWebAttackDoneEvent != null)
-                {
-                    _attackControlFsm.Fsm.Event(_silkBallWithWebAttackDoneEvent);
-                }
-            }
-        }
-
-        private IEnumerator WaitForSilkBallPrepared(SilkBallBehavior ball, float maxWait)
-        {
-            float waited = 0f;
-            while (!ball.isPrepared && waited < maxWait)
-            {
-                waited += Time.deltaTime;
-                yield return null;
             }
         }
 
@@ -286,6 +315,7 @@ namespace AnySilkBoss.Source.Behaviours.Memory
             var w1 = _singleWebManager.SpawnAndAttack(pos, new Vector3(0f, 0f, baseAngle), scale, 0f, 0.75f, playAudio);
             if (w1 != null)
             {
+                _crossWebs.Add((w1, w1.Generation));
                 w1.ConfigureFollowTarget(followTarget);
                 w1.ConfigureContinuousRotation(true, rotationSpeed);
             }
@@ -294,6 +324,7 @@ namespace AnySilkBoss.Source.Behaviours.Memory
             var w2 = _singleWebManager.SpawnAndAttack(pos, new Vector3(0f, 0f, baseAngle + 90f), scale, 0f, 0.75f, false);
             if (w2 != null)
             {
+                _crossWebs.Add((w2, w2.Generation));
                 w2.ConfigureFollowTarget(followTarget);
                 w2.ConfigureContinuousRotation(true, rotationSpeed);
             }

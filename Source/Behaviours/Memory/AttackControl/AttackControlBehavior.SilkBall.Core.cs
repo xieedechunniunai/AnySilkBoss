@@ -18,7 +18,7 @@ namespace AnySilkBoss.Source.Behaviours.Memory
         private FsmEvent? _silkBallWithWebAttackDoneEvent;
         private SilkBallManager? _silkBallManager;
         private SingleWebManager? _singleWebManager;
-        private List<GameObject> _activeSilkBalls = new List<GameObject>();
+        private readonly Common.SilkBallBatch _activeSilkBalls = new();
         private Coroutine? _silkBallSummonCoroutine;
         private Coroutine? _silkBallWithWebAttackCoroutine;
 
@@ -40,7 +40,6 @@ namespace AnySilkBoss.Source.Behaviours.Memory
         private FsmBool? _isGeneratingSilkBall;
         private FsmFloat? _totalDistanceTraveled;
         private FsmVector2? _lastBallPosition;
-        private FsmGameObject? _laceSlashObj;
         private FsmGameObject? _spikeFloorsX;
 
         private FsmEvent? _silkBallStaticEvent;

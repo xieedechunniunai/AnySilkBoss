@@ -9,6 +9,23 @@ namespace AnySilkBoss.Source.Tools
     /// </summary>
     public static class FsmStateBuilder
     {
+        /// <summary>
+        /// 只修复已确认的右手事件重复。Idle 与 Prepare 中同一落点应接收同一条突进指令。
+        /// </summary>
+        internal static void RepairHandDashTransition(PlayMakerFSM hand)
+        {
+            var ready = hand.FsmStates.FirstOrDefault(s => s.Name == "Prepare")?.Transitions;
+            var idle = hand.FsmStates.FirstOrDefault(s => s.Name == "Idle")?.Transitions;
+            if (ready == null || idle == null || ready.Any(t => t.EventName == "STOMP DASH R")) return;
+            var dash = idle.FirstOrDefault(t => t.EventName == "STOMP DASH R" && t.ToState == "Stomp Dash R");
+            if (dash == null || !ready.Any(t => t.EventName == "STOMP FAR R" && t.ToState == "Stomp Aim R"))
+                return;
+            var duplicate = ready.FirstOrDefault(t => t.EventName == "STOMP FAR R" && t.ToState == "Stomp Dash R");
+            if (duplicate == null) return;
+            duplicate.FsmEvent = dash.FsmEvent;
+            Log.Info($"[Hand] {hand.name} Prepare 已校正 STOMP DASH R");
+        }
+
         #region 基础创建方法
 
         /// <summary>

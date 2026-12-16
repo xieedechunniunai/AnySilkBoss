@@ -239,19 +239,10 @@ namespace AnySilkBoss.Source.Behaviours.Memory
                 everyFrame = false
             });
 
-            // 4. 发送 BIG SILK BALL LOCK 事件到 Boss Control FSM（锁定BOSS）
-            actions.Add(new SendEventByName
+            // 捕获上一招延迟激活的攻击。Roar End 仅约 0.5 秒，不在它里面挂 0.6 秒的计时器。
+            actions.Add(new SendEventToRegister
             {
-                eventTarget = new FsmEventTarget
-                {
-                    target = FsmEventTarget.EventTarget.GameObjectFSM,
-                    excludeSelf = new FsmBool(false),
-                    gameObject = new FsmOwnerDefault { OwnerOption = OwnerDefaultOption.UseOwner },
-                    fsmName = new FsmString("Control") { Value = "Control" }
-                },
-                sendEvent = new FsmString("BIG SILK BALL LOCK") { Value = "BIG SILK BALL LOCK" },
-                delay = new FsmFloat(0f),
-                everyFrame = false
+                eventName = new FsmString { Value = "ATTACK CLEAR" }
             });
 
             // 5. 设置Boss无敌（Layer 2 = Invincible）
@@ -269,12 +260,6 @@ namespace AnySilkBoss.Source.Behaviours.Memory
             });
 
 
-            actions.Insert(0, new CallMethod
-            {
-                behaviour = new FsmObject { Value = this },
-                methodName = new FsmString("SendSilkStunnedToAllFingerBlades") { Value = "SendSilkStunnedToAllFingerBlades" },
-                parameters = new FsmVar[] { }
-            });
             prepareState.Actions = actions.ToArray();
         }
 
@@ -371,14 +356,6 @@ namespace AnySilkBoss.Source.Behaviours.Memory
                 parameters = new FsmVar[0]
             });
 
-            // 启动等待大丝球完成的协程（异步）
-            actions.Add(new CallMethod
-            {
-                behaviour = new FsmObject { Value = this },
-                methodName = new FsmString("WaitForBigSilkBallComplete") { Value = "WaitForBigSilkBallComplete" },
-                parameters = new FsmVar[0]
-            });
-
             // 等待0.5秒后进入等待状态
             actions.Add(new Wait
             {
@@ -394,10 +371,17 @@ namespace AnySilkBoss.Source.Behaviours.Memory
         /// </summary>
         private void AddBigSilkBallWaitActions(FsmState waitState)
         {
-            // Wait状态不需要任何Action，纯粹等待协程发送"BIG SILK BALL COMPLETE"事件
-            // 协程已在Spawn状态启动，会在大丝球完成后发送自定义事件
-            // 空状态不会触发FINISHED，只会等待Transition中定义的自定义事件
-            waitState.Actions = new FsmStateAction[0];
+            // 必须进入会监听完成事件的状态后再启动，避免丢掉生成失败时提前发出的事件。
+            waitState.Actions = new FsmStateAction[]
+            {
+                new CallMethod
+                {
+                    behaviour = new FsmObject { Value = this },
+                    methodName = new FsmString { Value = nameof(WaitForBigSilkBallComplete) },
+                    parameters = new FsmVar[0]
+                },
+                new Wait { time = new FsmFloat(12.5f), finishEvent = FsmEvent.GetFsmEvent("BIG SILK BALL COMPLETE") }
+            };
         }
 
         /// <summary>
@@ -549,6 +533,8 @@ namespace AnySilkBoss.Source.Behaviours.Memory
                 });
             }
 
+            // 动画事件正常在 Roar 第 4 帧出现。替换动画缺事件时仍然进入收招。
+            actions.Add(new Wait { time = new FsmFloat(0.6f), finishEvent = FsmEvent.Finished });
             roarState.Actions = actions.ToArray();
         }
 
@@ -609,13 +595,6 @@ namespace AnySilkBoss.Source.Behaviours.Memory
                 eventName = new FsmString("ATTACK CLEAR") { Value = "ATTACK CLEAR" },
             });
 
-            // 3. 延迟发送第二次 ATTACK CLEAR（清理延迟激活的网攻击，如 ActivateGameObjectDelay）
-            actions.Add(new SendEventToRegisterDelay
-            {
-                delay = new FsmFloat(0.6f),
-                EventName = new FsmString("ATTACK CLEAR") { Value = "ATTACK CLEAR" }
-            });
-
             actions.Add(new Tk2dWatchAnimationEvents
             {
                 gameObject = new FsmOwnerDefault { OwnerOption = OwnerDefaultOption.UseOwner },
@@ -654,11 +633,7 @@ namespace AnySilkBoss.Source.Behaviours.Memory
             // 5. Spawn -> Wait
             SetFinishedTransition(spawnState, waitState);
 
-            // 6. Wait -> End (监听自定义事件BIG SILK BALL COMPLETE)
-            waitState.Transitions = new FsmTransition[]
-            {
-                CreateTransition(FsmEvent.GetFsmEvent("BIG SILK BALL COMPLETE"), endState)
-            };
+            _ballSequence.Link(_phaseControl!, waitState, endState);
 
             // 7. End -> Return
             SetFinishedTransition(endState, returnState);
@@ -687,6 +662,13 @@ namespace AnySilkBoss.Source.Behaviours.Memory
             }
 
             _attackControlBehavior?.SuppressWebStrandAttacksForBigSilkBall();
+
+            // 漂移状态也会写入同一个 tk2d 动画回调。先让出移动和动画，再播战吼。
+            _bossControl?.Fsm?.KillDelayedEvents();
+            _bossControl?.SendEvent("BIG SILK BALL LOCK");
+            var body = GetComponent<Rigidbody2D>();
+            if (body != null) body.linearVelocity = Vector2.zero;
+            BladeMotion.Send(_allFingerBlades, "SILK STUNNED");
         }
 
         public void EndBigSilkBallPhaseEffects()
@@ -710,63 +692,12 @@ namespace AnySilkBoss.Source.Behaviours.Memory
             Log.Info("大招事件注册完成（START, COMPLETE, LOCK, UNLOCK）");
         }
 
-        /// <summary>
-        /// 向所有六根针发送事件，参数为object，提升PlayMaker CallMethod兼容性
-        /// </summary>
-        public void SendEventToAllFingerBlades(object eventNameObj)
-        {
-            string eventName = eventNameObj?.ToString() ?? "";
-            Log.Info($"接收到参数: {eventNameObj}, 转换为字符串: {eventName}");
-            foreach (var bladeObj in _allFingerBlades)
-            {
-                if (bladeObj != null)
-                {
-                    var fsm = bladeObj.GetComponent<PlayMakerFSM>();
-                    if (fsm != null) { fsm.SendEvent(eventName); Log.Info($"向{bladeObj.name}发送:{eventName}"); }
-                }
-            }
-        }
+        public void SendBladesReturnToAllFingerBlades() =>
+            BladeMotion.Send(_allFingerBlades, "BLADES RETURN");
 
-        /// <summary>
-        /// 向所有六根针发送SILK STUNNED事件（供FSM CallMethod无参数调用）
-        /// </summary>
-        public void SendSilkStunnedToAllFingerBlades()
-        {
-            SendEventToAllFingerBlades("SILK STUNNED");
-        }
+        public void SendBladesReturnDelay() =>
+            StartCoroutine(BladeMotion.ReturnAfterClimbRoar(this, _allFingerBlades));
 
-        /// <summary>
-        /// 向所有六根针发送BLADES RETURN事件（供FSM CallMethod无参数调用）
-        /// </summary>
-        public void SendBladesReturnToAllFingerBlades()
-        {
-            SendEventToAllFingerBlades("BLADES RETURN");
-        }
-        /// <summary>
-        /// 向所有六根针发送BLADES RETURN事件（供FSM CallMethod无参数调用）
-        /// </summary>
-        public void SendBladesReturnDelay()
-        {
-            StartCoroutine(SendBladesReturnDelayCoroutine());
-        }
-        private IEnumerator SendBladesReturnDelayCoroutine()
-        {
-            // ⚠️ 关键修复：发送两次BLADES RETURN，因为指针有两个状态需要此事件
-            // 
-            // 第一次：延迟3.5秒，确保指针走完Stagger流程到达Stagger Finish状态
-            // 指针Stagger流程：Stagger Pause(0-0.3s) → Stagger Anim(0.4-1s) → Stagger Drop(2.5s) → Stagger Finish
-            // Stagger Finish状态接收BLADES RETURN → 进入Rerise Follow
-            yield return new WaitForSeconds(3.5f);
-            SendBladesReturnToAllFingerBlades();
-            Log.Info("第一次发送 BLADES RETURN（针对Stagger Finish状态）");
-
-            // 第二次：再延迟1秒，针对可能处于Rise状态的指针
-            // Rise状态接收BLADES RETURN → 进入Begin
-            // 模拟原版Rerise Up状态的第二次发送
-            yield return new WaitForSeconds(1f);
-            SendBladesReturnToAllFingerBlades();
-            Log.Info("第二次发送 BLADES RETURN（针对Rise状态）");
-        }
         /// <summary>
         /// 保存Boss原始图层
         /// </summary>
@@ -807,6 +738,7 @@ namespace AnySilkBoss.Source.Behaviours.Memory
             // 在Boss位置生成大丝球
             Vector3 bossPosition = gameObject.transform.position;
             _currentBigSilkBall = _bigSilkBallManager.SpawnMemoryBigSilkBall(bossPosition, gameObject);
+            _ballSequence.Begin(_currentBigSilkBall);
 
             if (_currentBigSilkBall != null)
             {
@@ -862,83 +794,14 @@ namespace AnySilkBoss.Source.Behaviours.Memory
         /// <summary>
         /// 接收来自BigSilkBallBehavior的事件通知
         /// </summary>
-        public void OnBigSilkBallEvent(string eventName)
-        {
-            Log.Info($"收到大丝球事件: {eventName}");
+        public void OnBigSilkBallEvent(GameObject source, string eventName) =>
+            _ballSequence.Notify(source, eventName);
 
-            switch (eventName)
-            {
-                case "ChargeComplete":
-                    _chargeComplete = true;
-                    Log.Info("大丝球蓄力完成");
-                    break;
-
-                case "BurstComplete":
-                    _burstComplete = true;
-                    Log.Info("大丝球爆炸完成");
-                    break;
-
-                default:
-                    Log.Warn($"未知的大丝球事件: {eventName}");
-                    break;
-            }
-        }
-
-        /// <summary>
-        /// 等待大丝球完成（协程）
-        /// </summary>
         public void WaitForBigSilkBallComplete()
         {
-            StartCoroutine(WaitForBigSilkBallCompleteCoroutine());
-        }
-
-        /// <summary>
-        /// 等待大丝球完成的协程
-        /// </summary>
-        private IEnumerator WaitForBigSilkBallCompleteCoroutine()
-        {
-            Log.Info("开始等待大丝球完成...");
-
-            // 重置事件标记
-            _chargeComplete = false;
-            _burstComplete = false;
-
-            // 等待蓄力完成
-            float waitTime = 0f;
-            while (!_chargeComplete)
-            {
-                waitTime += Time.deltaTime;
-                if (waitTime > 5f)  // 超时保护：5秒
-                {
-                    Log.Warn("等待蓄力完成超时（5秒），强制继续");
-                    break;
-                }
-                yield return null;
-            }
-            Log.Info($"确认蓄力完成（等待时间: {waitTime:F2}s），等待爆炸...");
-
-            // 等待爆炸完成
-            waitTime = 0f;
-            while (!_burstComplete)
-            {
-                waitTime += Time.deltaTime;
-                if (waitTime > 15f)  // 超时保护：15秒（动画11.53秒+缓冲）
-                {
-                    Log.Warn("等待爆炸完成超时（15秒），强制继续");
-                    break;
-                }
-                yield return null;
-            }
-            Log.Info($"确认爆炸完成（等待时间: {waitTime:F2}s），大招结束");
-
-            // 发送自定义完成事件到FSM
             if (_phaseControl != null)
-            {
-                _phaseControl.SendEvent("BIG SILK BALL COMPLETE");
-                Log.Info("已发送 BIG SILK BALL COMPLETE 事件到 Phase Control FSM");
-            }
+                StartCoroutine(_ballSequence.Observe(_phaseControl, _bossControl));
         }
-
 
         /// <summary>
         /// 保存BOSS原始状态（Z轴和Scale），同时保存Hair的状态

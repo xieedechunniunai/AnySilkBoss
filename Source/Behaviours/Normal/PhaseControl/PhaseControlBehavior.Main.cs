@@ -19,7 +19,6 @@ namespace AnySilkBoss.Source.Behaviours.Normal
         private PlayMakerFSM _phaseControl = null!;
 
         // 阶段状态变量
-        private int _currentPhase = 1;
         private bool[] _phaseFlags = new bool[9]; // P1-P6 + 硬直 + 背景破坏 + 初始状态
 
         // 血量修改标志
@@ -35,8 +34,7 @@ namespace AnySilkBoss.Source.Behaviours.Normal
         private int _originalLayer = 11;             // 保存Boss原始图层（默认Enemies）
 
         // 大招事件标记
-        private bool _chargeComplete = false;
-        private bool _burstComplete = false;
+        private readonly BigBallSequence _ballSequence = new();
 
         // BOSS原始状态（用于大招期间调整和恢复）
         private float _originalBossZ = 0f;           // BOSS原始Z轴
@@ -70,7 +68,6 @@ namespace AnySilkBoss.Source.Behaviours.Normal
 
         // Web Strand Catch Effect 替身引用
         private GameObject? _webStrandCatchEffect;
-        private FsmGameObject? _fsmWebStrandCatchEffect;
 
         // 丝线缠绕动画相关
         private GameObject? _silkYankPrefab;  // Silk_yank原始物体引用
@@ -95,6 +92,7 @@ namespace AnySilkBoss.Source.Behaviours.Normal
 
         private void OnDisable()
         {
+            Managers.ClimbLock.Release(this);
             (_bigSilkBallManager ?? Managers.BigSilkBallManager.Instance)
                 ?.ResetBigSilkBallPhaseEffects("normal phase control disabled");
         }
@@ -246,7 +244,6 @@ namespace AnySilkBoss.Source.Behaviours.Normal
                 if (catchEffectTf != null)
                 {
                     _webStrandCatchEffect = catchEffectTf.gameObject;
-                    _fsmWebStrandCatchEffect = new FsmGameObject("WebStrandCatchEffect") { Value = _webStrandCatchEffect };
                 }
                 else
                 {

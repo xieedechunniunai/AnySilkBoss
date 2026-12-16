@@ -67,6 +67,16 @@ namespace AnySilkBoss.Source.Behaviours.Memory
         private void OnDestroy()
         {
             SceneManager.sceneLoaded -= OnSceneLoaded;
+            ReleaseMask();
+        }
+
+        private void ReleaseMask()
+        {
+            if (_domainMaskSprite == null) return;
+            var texture = _domainMaskSprite.texture;
+            Destroy(_domainMaskSprite);
+            _domainMaskSprite = null;
+            if (texture != null) Destroy(texture);
         }
         
         /// <summary>
@@ -123,7 +133,7 @@ namespace AnySilkBoss.Source.Behaviours.Memory
         /// </summary>
         private void CreateDomainMask()
         {
-            // 清理旧对象（如果存在）
+            ReleaseMask();
             if (_domainMaskObject != null)
             {
                 Destroy(_domainMaskObject);
@@ -207,7 +217,7 @@ namespace AnySilkBoss.Source.Behaviours.Memory
             texture.SetPixels(pixels);
             texture.filterMode = FilterMode.Bilinear;
             texture.wrapMode = TextureWrapMode.Clamp;
-            texture.Apply();
+            texture.Apply(false, true);
             
             // pixelsPerUnit 设置：
             // - 贴图宽度 = resolution 像素
@@ -263,6 +273,7 @@ namespace AnySilkBoss.Source.Behaviours.Memory
                 return;
             }
             
+            StopAllCoroutines(); // 上一次的淡出不能关掉新遮罩
             _currentRadius = initialRadius;
             _targetRadius = initialRadius;
             _isActive = true;
@@ -282,7 +293,7 @@ namespace AnySilkBoss.Source.Behaviours.Memory
             }
             
             // 获取 Hero Transform
-            var heroController = FindFirstObjectByType<HeroController>();
+            var heroController = HeroController.instance;
             if (heroController != null)
             {
                 _heroTransform = heroController.transform;
@@ -471,7 +482,7 @@ namespace AnySilkBoss.Source.Behaviours.Memory
                     var heroController = _heroTransform.GetComponent<HeroController>();
                     if (heroController != null)
                     {
-                        heroController.TakeDamage(null, CollisionSide.other, DAMAGE_AMOUNT, HazardType.NON_HAZARD);
+                        GameBindings.ApplyDomainDamage(heroController, DAMAGE_AMOUNT);
                         Log.Debug($"[DomainBehavior] 玩家在危险区，造成 {DAMAGE_AMOUNT} 点伤害");
                     }
                     _damageTimer = 0f;

@@ -42,6 +42,7 @@ namespace AnySilkBoss.Source.Managers
 
         /// <summary>Pin Projectile 对象池</summary>
         private readonly List<GameObject> _pinProjectilePool = new();
+        private readonly HashSet<GameObject> _issued = new();
 
         /// <summary>对象池容器</summary>
         private GameObject? _poolContainer;
@@ -93,12 +94,12 @@ namespace AnySilkBoss.Source.Managers
         #endregion
 
         #region 场景管理
-        private void OnSceneLoaded(Scene scene, LoadSceneMode mode)
+        private int? _attachedScene;
+        internal void OnSceneLoaded(Scene scene, LoadSceneMode mode)
         {
-            if (scene.name != BOSS_SCENE_NAME)
-            {
-                return;
-            }
+            if (scene.name != BOSS_SCENE_NAME || _attachedScene == scene.handle) return;
+            _attachedScene = scene.handle;
+
 
             Log.Info($"[FWPinManager] 检测到 BOSS 场景 {scene.name}，开始初始化...");
             StartCoroutine(Initialize());
@@ -143,6 +144,12 @@ namespace AnySilkBoss.Source.Managers
 
             // 2. 加载动画资源并修复引用
             yield return LoadAndFixAnimationReferences();
+            if (_pinProjectilePrefab == null || _pinAnimation == null || _pinSpriteCollection == null)
+            {
+                _initializing = false;
+                Log.Error("[FWPinManager] 飞针资源缺失，跳过本场预热");
+                yield break;
+            }
 
             // 3. 创建对象池容器
             CreatePoolContainer();
@@ -622,6 +629,24 @@ namespace AnySilkBoss.Source.Managers
             };
             // ClimbPin Recycle → (FINISHED) → Managed Dormant
             SetFinishedTransition(climbPinRecycleState, managedDormantState);
+
+            // 原场景靠 LAND 回收，摇篮的开口和失去地形碰撞的飞针可能永远收不到它。
+            // 计时跟随当前发射状态，命中或换状态后自动失效，不影响下一次借用。
+            void LimitFlight(FsmState flight, float seconds)
+            {
+                flight.Actions = flight.Actions.Append(new Wait
+                {
+                    time = new FsmFloat(seconds),
+                    finishEvent = climbPinTimeoutEvent,
+                    realTime = false
+                }).ToArray();
+                AddTransition(flight, CreateTransition(climbPinTimeoutEvent, climbPinRecycleState));
+            }
+            var fire = FindState(fsm, "Fire");
+            if (fire != null) LimitFlight(fire, 4f);
+            LimitFlight(pinArraySlamFireState, 1.2f);
+            var cancelled = FindState(fsm, "Stun Cancel");
+            if (cancelled != null) SetFinishedTransition(cancelled, climbPinRecycleState);
 
             // 7. 添加全局转换
             var globalTransitions = fsm.Fsm.globalTransitions.ToList();
@@ -1898,6 +1923,7 @@ namespace AnySilkBoss.Source.Managers
 
             GameObject? obj = null;
 
+            _pinProjectilePool.RemoveAll(item => item == null);
             if (_pinProjectilePool.Count > 0)
             {
                 obj = _pinProjectilePool[_pinProjectilePool.Count - 1];
@@ -1911,6 +1937,7 @@ namespace AnySilkBoss.Source.Managers
 
             if (obj != null)
             {
+                _issued.Add(obj);
                 obj.transform.SetParent(parent);
                 obj.transform.position = position;
                 obj.SetActive(true);
@@ -1965,9 +1992,27 @@ namespace AnySilkBoss.Source.Managers
                 return;
             }
 
-            obj.transform.SetParent(_poolContainer.transform);
-            _pinProjectilePool.Add(obj);
+            if (!_issued.Remove(obj)) return;
             obj.SetActive(false);
+            // 登顶、重试和强制清场都会跳过 ClimbPin Recycle。归还前清掉穿墙层、
+            // 伤害子物体和旧速度，否则下一轮射击和针阵会直接穿过平台。
+            if (_pinProjectilePrefab != null) obj.layer = _pinProjectilePrefab.layer;
+            var fsm = obj.LocateMyFSM("Control");
+            if (fsm != null)
+            {
+                fsm.Fsm.KillDelayedEvents();
+                var damager = GetDamagerGameObject(fsm);
+                if (damager != null) damager.SetActive(false);
+            }
+            if (obj.TryGetComponent<Rigidbody2D>(out var body))
+            {
+                body.linearVelocity = Vector2.zero;
+                body.angularVelocity = 0f;
+                body.bodyType = RigidbodyType2D.Kinematic;
+            }
+            obj.transform.SetParent(_poolContainer.transform, false);
+            obj.transform.localPosition = Vector3.zero;
+            _pinProjectilePool.Add(obj);
             Log.Debug($"[FWPinManager] Pin Projectile 已回收，池中数量: {_pinProjectilePool.Count}");
         }
 
@@ -2012,14 +2057,9 @@ namespace AnySilkBoss.Source.Managers
         /// </summary>
         public void RecycleAllPinProjectiles()
         {
-            var activeObjects = FindObjectsByType<GameObject>(FindObjectsSortMode.None);
-            foreach (var obj in activeObjects)
-            {
-                if (obj.name.Contains("FW Pin Projectile") && obj.activeInHierarchy && obj.transform.parent != _poolContainer?.transform)
-                {
-                    RecyclePinProjectile(obj);
-                }
-            }
+            foreach (var obj in _issued.ToArray())
+                if (obj != null) RecyclePinProjectile(obj);
+            _issued.Clear();
         }
         #endregion
 
@@ -2030,15 +2070,9 @@ namespace AnySilkBoss.Source.Managers
 
             StopAllCoroutines();
 
-            // 先销毁所有活跃的 Pin（不在池中的）
-            var activeObjects = FindObjectsByType<GameObject>(FindObjectsSortMode.None);
-            foreach (var obj in activeObjects)
-            {
-                if (obj != null && obj.name.Contains("FW Pin Projectile") && obj.transform.parent != _poolContainer?.transform)
-                {
-                    Destroy(obj);
-                }
-            }
+            foreach (var obj in _issued)
+                if (obj != null) Destroy(obj);
+            _issued.Clear();
 
             // 再清理池中的对象
             foreach (var obj in _pinProjectilePool)

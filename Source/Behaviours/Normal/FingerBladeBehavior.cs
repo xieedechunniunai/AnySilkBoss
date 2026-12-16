@@ -29,6 +29,7 @@ namespace AnySilkBoss.Source.Behaviours.Normal
 
         // 私有变量
         private PlayMakerFSM? controlFSM;        // Control FSM
+        private void LateUpdate() => BladeMotion.CheckOrbitFacing(controlFSM);
         private PlayMakerFSM? tinkFSM;           // Tink FSM
         private Transform? playerTransform;      // 玩家Transform
                                                  // 运行时缓存：新增的FSM变量引用，确保动作字段绑定到同一实例
@@ -56,7 +57,7 @@ namespace AnySilkBoss.Source.Behaviours.Normal
 
             // Log.Info($"初始化Finger Blade {bladeIndex} (局部索引{index}) ({gameObject.name}) 在 {parentHandName} 下");
             // 查找玩家
-            var heroController = FindFirstObjectByType<HeroController>();
+            var heroController = HeroController.instance;
             if (heroController != null)
             {
                 playerTransform = heroController.transform;
@@ -100,6 +101,7 @@ namespace AnySilkBoss.Source.Behaviours.Normal
             ModifyAnticPullState();  // 修改 Antic Pull 状态的等待时间
             ModifyAnticPauseState(); // 修改 Antic Pause 状态，添加二阶段追踪判断
             ModifyThunkState();      // 修改 Thunk 状态，恢复显示层级
+            BladeMotion.BindShot(controlFSM);
 
             // 统一初始化FSM（在所有状态和事件添加完成后）
             RelinkFingerBladeEventReferences();
@@ -498,6 +500,7 @@ namespace AnySilkBoss.Source.Behaviours.Normal
             // 计算攻击方向（从当前位置指向玩家）
             Vector3 attackDirection = (playerPosition - currentPosition).normalized;
             float attackAngle = Mathf.Atan2(attackDirection.y, attackDirection.x) * Mathf.Rad2Deg - 3f;
+            BladeMotion.FaceShot(transform, attackAngle);
 
             // 设置Attack Rotation（攻击旋转角度）
             var attackRotationVar = controlFSM.FsmVariables.GetFsmFloat("Attack Rotation");

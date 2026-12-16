@@ -68,17 +68,19 @@ namespace AnySilkBoss.Source.Managers
         /// <summary>
         /// 场景加载回调（进入场景）
         /// </summary>
-        private void OnSceneLoaded(Scene scene, LoadSceneMode mode)
+        private int? _attachedScene;
+        internal void OnSceneLoaded(Scene scene, LoadSceneMode mode)
         {
+            if (scene.name != BossSceneName || _attachedScene == scene.handle) return;
+            _attachedScene = scene.handle;
             // 只在 BOSS 场景时处理
-            if (scene.name != BossSceneName)
-            {
-                return;
-            }
+
 
             ResetBigSilkBallPhaseEffects("boss scene loaded");
 
             // 每次进入 BOSS 场景都重新初始化
+            StopAllCoroutines();
+            _initialized = false;
             StartCoroutine(Initialize());
         }
 
@@ -118,7 +120,8 @@ namespace AnySilkBoss.Source.Managers
             // 创建大丝球预制体
             yield return CreateBigSilkBallPrefab();
 
-            _initialized = true;
+            _initialized = _bigSilkBallPrefab != null;
+            if (!_initialized) yield break;
             Log.Info("BigSilkBallManager 初始化完成");
         }
 

@@ -28,7 +28,6 @@ namespace AnySilkBoss.Source.Behaviours.Memory
         [Header("手部控制")]
         public GameObject? handL;
         public GameObject? handR;
-        public GameObject? laceCircleSlash;
 
         public MemoryHandControlBehavior? handLBehavior;
         public MemoryHandControlBehavior? handRBehavior;
@@ -111,8 +110,49 @@ namespace AnySilkBoss.Source.Behaviours.Memory
             StartCoroutine(DelayedSetup());
         }
 
+        private Coroutine? _special;
+        private string? _specialState, _specialDone;
+        private float _deadline;
+        private SpriteRenderer? _ownedFader;
+        private Color _previousFade;
+
+        private void StartSpecial(IEnumerator attack, string done, float limit = 12f)
+        {
+            CancelSpecial();
+            _specialState = _attackControlFsm?.ActiveStateName;
+            _specialDone = done;
+            _deadline = Time.time + limit;
+            _special = StartCoroutine(attack);
+        }
+
+        private void CancelSpecial()
+        {
+            if (_special != null) StopCoroutine(_special);
+            if (_ownedFader != null) _ownedFader.color = _previousFade;
+            _ownedFader = null;
+            if (_specialDone == "P6 DOMAIN SLASH DONE" && (_domainOwned || _webSlots.Count > 0))
+            {
+                _domainOwned = false;
+                try { CleanupAllWebs(); }
+                finally { _domainBehavior?.ResetDomain(); }
+            }
+            _special = null;
+            _specialState = _specialDone = null;
+        }
+
         private void Update()
         {
+            if (_specialDone != null && _attackControlFsm != null)
+            {
+                if (_attackControlFsm.ActiveStateName != _specialState) CancelSpecial();
+                else if (Time.time > _deadline)
+                {
+                    var done = _specialDone;
+                    Log.Warn($"[Attack] {_specialState} 超时，恢复出招");
+                    CancelSpecial();
+                    _attackControlFsm.SendEvent(done);
+                }
+            }
             // 检查是否应该停止生成丝球（如果不在移动丝球相关状态）
             if (_isGeneratingSilkBall != null && _isGeneratingSilkBall.Value && _attackControlFsm != null)
             {
@@ -129,15 +169,50 @@ namespace AnySilkBoss.Source.Behaviours.Memory
                 }
             }
         }
+        private void OnDisable()
+        {
+            CancelCrossWeb();
+            StopClimbAttacks();
+            CancelSpecial();
+        }
+
+        internal void StopForDeparture()
+        {
+            // 先停止生产者再回收池子。死亡特效期间仍有数秒，延迟投射不能在清场后重新出手。
+            StopClimbAttacks();
+            StopGeneratingSilkBall();
+            StopAllSilkBallCoroutines();
+            StopAllCoroutines();
+            if (handLBehavior != null) handLBehavior.StopAllCoroutines();
+            if (handRBehavior != null) handRBehavior.StopAllCoroutines();
+            if (_attackControlFsm != null && _attackControlFsm.isActiveAndEnabled)
+            {
+                _attackControlFsm.Fsm.KillDelayedEvents();
+                if (_attackControlFsm.ActiveStateName != "Attack Stop")
+                    _attackControlFsm.SendEvent("ATTACK STOP");
+            }
+        }
+
         private void OnDestroy()
         {
+            StopClimbAttacks();
+            CancelSpecial();
             StopAllCoroutines();
         }
 
         private IEnumerator DelayedSetup()
         {
             yield return null;
-            yield return new WaitWhile(() => FSMUtility.LocateMyFSM(gameObject, fsmName) == null);
+            float until = Time.realtimeSinceStartup + 5f;
+            while (FSMUtility.LocateMyFSM(gameObject, fsmName) == null)
+            {
+                if (Time.realtimeSinceStartup >= until)
+                {
+                    Log.Error($"[Attack] 缺少 {fsmName}，停止修改");
+                    yield break;
+                }
+                yield return null;
+            }
 
             GetComponents();
             RegisterAttackControlEvents();
@@ -508,6 +583,8 @@ namespace AnySilkBoss.Source.Behaviours.Memory
 
         public void StopAllSilkBallCoroutines()
         {
+            CancelSpecial();
+            CancelRingRelease();
             if (_silkBallSummonCoroutine != null)
             {
                 StopCoroutine(_silkBallSummonCoroutine);
@@ -515,12 +592,7 @@ namespace AnySilkBoss.Source.Behaviours.Memory
                 Log.Info("已停止丝球召唤协程");
             }
 
-            if (_silkBallWithWebAttackCoroutine != null)
-            {
-                StopCoroutine(_silkBallWithWebAttackCoroutine);
-                _silkBallWithWebAttackCoroutine = null;
-                Log.Info("已停止丝球+丝线协程");
-            }
+            CancelCrossWeb();
 
             if (_naChargeEffect != null)
             {

@@ -92,6 +92,7 @@ namespace AnySilkBoss.Source.Managers
         private const float POOL_GENERATION_INTERVAL = 0.1f;
 
         private int _runtimeInstantiateCount = 0;
+        private bool _initializing;
         #endregion
 
         private void Start()
@@ -115,6 +116,14 @@ namespace AnySilkBoss.Source.Managers
         /// </summary>
         private IEnumerator Initialize()
         {
+            if (_initializing || _initialized) yield break;
+            _initializing = true;
+            try { yield return InitializePoolOnce(); }
+            finally { _initializing = false; }
+        }
+
+        private IEnumerator InitializePoolOnce()
+        {
             if (_initialized)
             {
                 Log.Info("SilkBallManager already initialized.");
@@ -128,10 +137,20 @@ namespace AnySilkBoss.Source.Managers
                 yield break;
             }
             
+            // AssetManager 的加载顺序可能晚于本组件。
+            for (int attempt = 0; _customSilkBallPrefab == null && attempt < 12; attempt++)
+            {
+                if (_assetManager.Get<GameObject>("Reaper Silk Bundle") != null)
+                    yield return CreateCustomSilkBallPrefab();
+                else
+                    yield return new WaitForSecondsRealtime(1f);
+            }
+            if (_initialized || _customSilkBallPrefab == null) yield break;
+            // 两个管理器在同一帧创建，Start 的先后顺序不固定，等待模板事件初始化后再生成池。
+            var events = GetComponent<DamageHeroEventManager>();
+            for (int frame = 0; events != null && !events.IsInitialized() && frame < 60; frame++)
+                yield return null;
             CacheGlobalReferences();
-            
-            yield return CreateCustomSilkBallPrefab();
-
             _initialized = true;
             Log.Info("SilkBallManager initialization completed.");
 
@@ -166,7 +185,7 @@ namespace AnySilkBoss.Source.Managers
         {
             Log.Info("[SilkBallManager] 开始缓存全局引用...");
 
-            var hero = FindFirstObjectByType<HeroController>();
+            var hero = HeroController.instance;
             if (hero != null)
             {
                 _cachedHeroTransform = hero.transform;
@@ -190,7 +209,7 @@ namespace AnySilkBoss.Source.Managers
                 }
                 else
                 {
-                    Log.Warn("[SilkBallManager] DamageHeroEventManager 未初始化或无DamageHero，稍后再尝试");
+                    Log.Warn("[SilkBallManager] 伤害事件模板不可用，使用各丝球的独立事件");
                 }
             }
             else
@@ -466,6 +485,15 @@ namespace AnySilkBoss.Source.Managers
         /// </summary>
         public SilkBallBehavior? SpawnSilkBall(Vector3 position, float acceleration, float maxSpeed, float chaseTime, float scale, bool enableRotation = true, Transform? customTarget = null, bool ignoreWall = false, bool delayDamageActivation = true, bool canBeClearedByAttack = true)
         {
+            if (!_initialized || _poolContainer == null || _customSilkBallPrefab == null)
+            {
+                if (!_initializing)
+                {
+                    CleanupAllSilkBallsOnDestroy();
+                    StartCoroutine(Initialize());
+                }
+                return null;
+            }
             var behavior = GetAvailableSilkBall();
             if (behavior == null)
             {
@@ -580,12 +608,14 @@ namespace AnySilkBoss.Source.Managers
         /// </summary>
         public void ResetOnReturnToMenu()
         {
+            RecycleAllActiveSilkBalls();
             Log.Info("[SilkBallManager] 回到主菜单，执行完全重置...");
 
             StopAllCoroutines();
             _enableAutoPooling = false;
 
             _silkBallPool.Clear();
+            _initializing = false;
             if (_poolContainer != null)
             {
                 UnityEngine.Object.Destroy(_poolContainer);
@@ -612,27 +642,7 @@ namespace AnySilkBoss.Source.Managers
                 return;
             }
 
-            CacheGlobalReferences();
-            StartCoroutine(ReinitializeCoroutine());
-        }
-
-        private IEnumerator ReinitializeCoroutine()
-        {
-            yield return null;
-
-            if (_customSilkBallPrefab != null)
-            {
-                _initialized = true;
-                Log.Info("[SilkBallManager] 预制体仍有效，直接初始化池子");
-
-                InitializePool();
-                StartCoroutine(AutoPoolGeneration());
-            }
-            else
-            {
-                Log.Warn("[SilkBallManager] 预制体丢失，执行完全重新初始化");
-                StartCoroutine(Initialize());
-            }
+            StartCoroutine(Initialize());
         }
         #endregion
     }

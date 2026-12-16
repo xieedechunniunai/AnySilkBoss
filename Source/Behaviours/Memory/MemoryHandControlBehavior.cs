@@ -18,7 +18,7 @@ namespace AnySilkBoss.Source.Behaviours.Memory
         public string handName = "";  // 手部名称（Hand L 或 Hand R）
 
         [Header("Finger Blade配置")]
-        public Transform[] fingerBlades = new Transform[3]; // 3根Finger Blade的Transform
+        public Transform?[] fingerBlades = new Transform[3]; // 3根Finger Blade的Transform
         public MemoryFingerBladeBehavior[] fingerBladeBehaviors = new MemoryFingerBladeBehavior[3]; // 3根Finger Blade的Behavior
 
         [Header("环绕攻击配置")]
@@ -56,7 +56,7 @@ namespace AnySilkBoss.Source.Behaviours.Memory
             Log.Info($"初始化手部: {handName}");
 
             // 查找玩家
-            var heroController = FindFirstObjectByType<HeroController>();
+            var heroController = HeroController.instance;
             if (heroController != null)
             {
                 playerTransform = heroController.transform;
@@ -67,16 +67,14 @@ namespace AnySilkBoss.Source.Behaviours.Memory
             }
 
             // 获取手部的FSM
-            handFSM = GetComponent<PlayMakerFSM>();
-            if (handFSM != null)
+            handFSM = FSMUtility.LocateMyFSM(gameObject, "Hand Control");
+            if (handFSM == null)
             {
-            }
-            else
-            {
-                Log.Warn($"{handName} 未找到FSM");
+                Log.Warn($"{handName} 未找到 Hand Control，保留原行为");
+                yield break;
             }
 
-            // 初始化Finger Blades
+            FsmStateBuilder.RepairHandDashTransition(handFSM);
             InitializeFingerBlades();
 
             // 添加环绕攻击状态（在Hand初始化完成后）
@@ -209,8 +207,9 @@ namespace AnySilkBoss.Source.Behaviours.Memory
 
             for (int i = 0; i < fingerBlades.Length; i++)
             {
-                if (fingerBlades[i] == null) continue;
-                string bladeName = fingerBlades[i].name;
+                var bladeTransform = fingerBlades[i];
+                if (bladeTransform == null) continue;
+                string bladeName = bladeTransform.name;
                 float offset = 0f;
                 if (bladeName.Contains("Blade L")) offset = xOffsets[0];
                 else if (bladeName.Contains("Blade M")) offset = xOffsets[1];
@@ -223,8 +222,8 @@ namespace AnySilkBoss.Source.Behaviours.Memory
                 actions.Add(setHeroXToVar);
                 actions.Add(addXOffset);
 
-                var setBladeX = new SetFsmFloat { gameObject = new FsmOwnerDefault { OwnerOption = OwnerDefaultOption.SpecifyGameObject, gameObject = new FsmGameObject { Value = fingerBlades[i].gameObject } }, fsmName = new FsmString("Control") { Value = "Control" }, variableName = new FsmString("Attack X") { Value = "Attack X" }, setValue = attackXVar, everyFrame = false };
-                var setBladeRot = new SetFsmFloat { gameObject = new FsmOwnerDefault { OwnerOption = OwnerDefaultOption.SpecifyGameObject, gameObject = new FsmGameObject { Value = fingerBlades[i].gameObject } }, fsmName = new FsmString("Control") { Value = "Control" }, variableName = new FsmString("Attack Rotation") { Value = "Attack Rotation" }, setValue = new FsmFloat(rotation), everyFrame = false };
+                var setBladeX = new SetFsmFloat { gameObject = new FsmOwnerDefault { OwnerOption = OwnerDefaultOption.SpecifyGameObject, gameObject = new FsmGameObject { Value = bladeTransform.gameObject } }, fsmName = new FsmString("Control") { Value = "Control" }, variableName = new FsmString("Attack X") { Value = "Attack X" }, setValue = attackXVar, everyFrame = false };
+                var setBladeRot = new SetFsmFloat { gameObject = new FsmOwnerDefault { OwnerOption = OwnerDefaultOption.SpecifyGameObject, gameObject = new FsmGameObject { Value = bladeTransform.gameObject } }, fsmName = new FsmString("Control") { Value = "Control" }, variableName = new FsmString("Attack Rotation") { Value = "Attack Rotation" }, setValue = new FsmFloat(rotation), everyFrame = false };
 
                 actions.Add(setBladeX);
                 actions.Add(setBladeRot);
@@ -237,7 +236,7 @@ namespace AnySilkBoss.Source.Behaviours.Memory
                         gameObject = new FsmOwnerDefault
                         {
                             OwnerOption = OwnerDefaultOption.SpecifyGameObject,
-                            gameObject = new FsmGameObject { Value = fingerBlades[i].gameObject }
+                            gameObject = new FsmGameObject { Value = bladeTransform.gameObject }
                         }
                     },
                     sendEvent = eventName,
@@ -429,8 +428,9 @@ namespace AnySilkBoss.Source.Behaviours.Memory
 
             for (int i = 0; i < fingerBlades.Length; i++)
             {
-                if (fingerBlades[i] == null) continue;
-                string bladeName = fingerBlades[i].name;
+                var bladeTransform = fingerBlades[i];
+                if (bladeTransform == null) continue;
+                string bladeName = bladeTransform.name;
                 float yOffset = 0f;
                 if (bladeName.Contains("Blade L")) yOffset = yOffsets[0];
                 else if (bladeName.Contains("Blade M")) yOffset = yOffsets[1];
@@ -455,10 +455,10 @@ namespace AnySilkBoss.Source.Behaviours.Memory
                 actions.Add(addYOffset);
 
                 // 传递参数到 Finger Blade
-                var setBladeX = new SetFsmFloat { gameObject = new FsmOwnerDefault { OwnerOption = OwnerDefaultOption.SpecifyGameObject, gameObject = new FsmGameObject { Value = fingerBlades[i].gameObject } }, fsmName = new FsmString("Control") { Value = "Control" }, variableName = new FsmString("Attack X") { Value = "Attack X" }, setValue = attackXVar, everyFrame = false };
-                var setBladeY = new SetFsmFloat { gameObject = new FsmOwnerDefault { OwnerOption = OwnerDefaultOption.SpecifyGameObject, gameObject = new FsmGameObject { Value = fingerBlades[i].gameObject } }, fsmName = new FsmString("Control") { Value = "Control" }, variableName = new FsmString("Attack Y") { Value = "Attack Y" }, setValue = attackYVar, everyFrame = false };
-                var setBladeRot = new SetFsmFloat { gameObject = new FsmOwnerDefault { OwnerOption = OwnerDefaultOption.SpecifyGameObject, gameObject = new FsmGameObject { Value = fingerBlades[i].gameObject } }, fsmName = new FsmString("Control") { Value = "Control" }, variableName = new FsmString("Attack Rotation") { Value = "Attack Rotation" }, setValue = new FsmFloat(rotation), everyFrame = false };
-                var setBladeYScale = new SetFsmFloat { gameObject = new FsmOwnerDefault { OwnerOption = OwnerDefaultOption.SpecifyGameObject, gameObject = new FsmGameObject { Value = fingerBlades[i].gameObject } }, fsmName = new FsmString("Control") { Value = "Control" }, variableName = new FsmString("Attack Y Scale") { Value = "Attack Y Scale" }, setValue = new FsmFloat(yScale), everyFrame = false };
+                var setBladeX = new SetFsmFloat { gameObject = new FsmOwnerDefault { OwnerOption = OwnerDefaultOption.SpecifyGameObject, gameObject = new FsmGameObject { Value = bladeTransform.gameObject } }, fsmName = new FsmString("Control") { Value = "Control" }, variableName = new FsmString("Attack X") { Value = "Attack X" }, setValue = attackXVar, everyFrame = false };
+                var setBladeY = new SetFsmFloat { gameObject = new FsmOwnerDefault { OwnerOption = OwnerDefaultOption.SpecifyGameObject, gameObject = new FsmGameObject { Value = bladeTransform.gameObject } }, fsmName = new FsmString("Control") { Value = "Control" }, variableName = new FsmString("Attack Y") { Value = "Attack Y" }, setValue = attackYVar, everyFrame = false };
+                var setBladeRot = new SetFsmFloat { gameObject = new FsmOwnerDefault { OwnerOption = OwnerDefaultOption.SpecifyGameObject, gameObject = new FsmGameObject { Value = bladeTransform.gameObject } }, fsmName = new FsmString("Control") { Value = "Control" }, variableName = new FsmString("Attack Rotation") { Value = "Attack Rotation" }, setValue = new FsmFloat(rotation), everyFrame = false };
+                var setBladeYScale = new SetFsmFloat { gameObject = new FsmOwnerDefault { OwnerOption = OwnerDefaultOption.SpecifyGameObject, gameObject = new FsmGameObject { Value = bladeTransform.gameObject } }, fsmName = new FsmString("Control") { Value = "Control" }, variableName = new FsmString("Attack Y Scale") { Value = "Attack Y Scale" }, setValue = new FsmFloat(yScale), everyFrame = false };
 
                 actions.Add(setBladeX);
                 actions.Add(setBladeY);
@@ -473,7 +473,7 @@ namespace AnySilkBoss.Source.Behaviours.Memory
                         gameObject = new FsmOwnerDefault
                         {
                             OwnerOption = OwnerDefaultOption.SpecifyGameObject,
-                            gameObject = new FsmGameObject { Value = fingerBlades[i].gameObject }
+                            gameObject = new FsmGameObject { Value = bladeTransform.gameObject }
                         }
                     },
                     sendEvent = eventName,
@@ -514,20 +514,21 @@ namespace AnySilkBoss.Source.Behaviours.Memory
             _fingerBladeRFsmVar = vars.FindFsmGameObject("Finger Blade R");
             _ReadyVar = vars.FindFsmBool("Ready");
             // 使用 FSM 变量获取 Finger Blade 引用
-            fingerBlades[0] = _fingerBladeLFsmVar?.Value?.transform;
-            fingerBlades[1] = _fingerBladeMFsmVar?.Value?.transform;
-            fingerBlades[2] = _fingerBladeRFsmVar?.Value?.transform;
+            fingerBlades[0] = _fingerBladeLFsmVar?.Value?.transform ?? transform.Find("Finger Blade L");
+            fingerBlades[1] = _fingerBladeMFsmVar?.Value?.transform ?? transform.Find("Finger Blade M");
+            fingerBlades[2] = _fingerBladeRFsmVar?.Value?.transform ?? transform.Find("Finger Blade R");
 
             int bladeIndex = 0;
             for (int i = 0; i < 3; i++)
             {
-                if (fingerBlades[i] == null)
+                var bladeTransform = fingerBlades[i];
+                if (bladeTransform == null)
                 {
                     Log.Warn($"{handName} Finger Blade {i} 未找到（FSM 变量为 null）");
                     continue;
                 }
 
-                GameObject bladeObj = fingerBlades[i].gameObject;
+                GameObject bladeObj = bladeTransform.gameObject;
 
                 // 添加FingerBladeBehavior组件
                 MemoryFingerBladeBehavior bladeBehavior = bladeObj.GetComponent<MemoryFingerBladeBehavior>();
@@ -680,9 +681,12 @@ namespace AnySilkBoss.Source.Behaviours.Memory
 
             SetFinishedTransition(dashOrbitStartState, dashOrbitWaitFingersReadyState);
 
-            var blade0Obj = fingerBlades.Length > 0 && fingerBlades[0] != null ? fingerBlades[0].gameObject : null;
-            var blade1Obj = fingerBlades.Length > 1 && fingerBlades[1] != null ? fingerBlades[1].gameObject : null;
-            var blade2Obj = fingerBlades.Length > 2 && fingerBlades[2] != null ? fingerBlades[2].gameObject : null;
+            var blade0 = fingerBlades.Length > 0 ? fingerBlades[0] : null;
+            var blade0Obj = blade0 != null ? blade0.gameObject : null;
+            var blade1 = fingerBlades.Length > 1 ? fingerBlades[1] : null;
+            var blade1Obj = blade1 != null ? blade1.gameObject : null;
+            var blade2 = fingerBlades.Length > 2 ? fingerBlades[2] : null;
+            var blade2Obj = blade2 != null ? blade2.gameObject : null;
 
             var getBlade0Ready = new GetFsmBool
             {

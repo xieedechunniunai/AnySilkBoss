@@ -57,45 +57,13 @@ internal static class MemorySceneTransitionPatch
     [HarmonyPatch("BeginSceneTransition")]
     private static bool OnBeginSceneTransition(GameManager __instance, GameManager.SceneLoadInfo info)
     {
-        // 不在梦境模式，不拦截
-        if (!MemoryManager.IsInMemoryMode)
-            return true;
-
-        // 当前不在 BOSS 房间，不拦截
-        string currentScene = UnityEngine.SceneManagement.SceneManager.GetActiveScene().name;
-        if (currentScene != TARGET_SCENE)
-            return true;
-
-        // KIS 小骑士等非大黄蜂玩家有自己的快速复活/场景处理流程，不强制改写离场。
-        if (!MemoryManager.IsCurrentPlayerHornet())
-        {
-            Log.Info($"[MemoryPatch] 非大黄蜂玩家允许梦境场景切换: {currentScene} → {info.SceneName}");
-            return true;
-        }
-
-        // 目标是主菜单或退出游戏，不拦截
-        if (info.SceneName == "Menu_Title" || info.SceneName == "Quit_To_Menu" ||
-            info.SceneName == "PermaDeath" || string.IsNullOrEmpty(info.SceneName))
-            return true;
-
-        // 目标是原触发场景（正常退出梦境），不拦截
-        if (info.SceneName == TRIGGER_SCENE)
-            return true;
-
-        // 目标是当前场景（同场景重生），不拦截
-        if (info.SceneName == currentScene)
-        {
-            Log.Info($"[MemoryPatch] 允许同场景重生: {currentScene}");
-            return true;
-        }
-
-        // 梦境模式下试图离开 BOSS 房间到其他场景，拦截并改为退出梦境
-        Log.Info($"[MemoryPatch] 拦截梦境中的场景切换: {currentScene} → {info.SceneName}，改为退出梦境");
-
-        // 触发退出梦境流程
+        if (!MemoryManager.InArena) return true;
+        string target = info.SceneName;
+        if (target == "Menu_Title" || target == "Quit_To_Menu") return true;
+        if (target == TRIGGER_SCENE && MemoryManager.Exiting) return true;
+        if (target == TARGET_SCENE && DeathManager.Retrying) return true;
+        Log.Info($"[Memory] 离场请求 {target}，改走梦境退出流程");
         MemoryManager.Instance?.TriggerExitMemory();
-
-        // 阻止原来的场景切换
         return false;
     }
 }
@@ -185,26 +153,19 @@ internal static class MemoryParryDownspikePatch
 /// 10秒内再次受到同类型伤害则翻倍
 /// 仅在梦境模式(Memory)下生效
 /// </summary>
-[HarmonyPatch(typeof(HeroController), nameof(HeroController.TakeDamage),
-    new System.Type[]
-    {
-        typeof(GameObject),
-        typeof(GlobalEnums.CollisionSide),
-        typeof(int),
-        typeof(GlobalEnums.HazardType),
-        typeof(GlobalEnums.DamagePropertyFlags)
-    })]
+[HarmonyPatch]
 internal static class HeroDamageStackPatch
 {
+    private static System.Reflection.MethodBase TargetMethod() => GameBindings.DamageMethod;
+
     [HarmonyPrefix]
-    private static void Prefix(
-        GameObject go,
-        GlobalEnums.CollisionSide damageSide,
-        ref int damageAmount,
-        GlobalEnums.HazardType hazardType,
-        GlobalEnums.DamagePropertyFlags damagePropertyFlags)
+    private static void Prefix(GameObject __0, ref int __2, HazardType __3,
+        out (DamageStackManager.DamageSourceType source, int hp) __state)
     {
-        // 仅梦境模式生效
+        __state = default;
+        var go = __0;
+        ref int damageAmount = ref __2;
+        HazardType hazardType = __3;
         if (!MemoryManager.IsInMemoryMode)
         {
             return;
@@ -232,7 +193,18 @@ internal static class HeroDamageStackPatch
         int newDamage = damageAmount * multiplier;
 
         // 记录本次伤害时间
-        DamageStackManager.RecordDamage(sourceType);
+        var pd = PlayerData.instance;
+        if (pd != null) __state = (sourceType, pd.health + pd.healthBlue);
         damageAmount = newDamage;
+    }
+
+    [HarmonyPostfix]
+    private static void Postfix((DamageStackManager.DamageSourceType source, int hp) __state)
+    {
+        var pd = PlayerData.instance;
+        var (source, before) = __state;
+        if (source != DamageStackManager.DamageSourceType.None && pd != null &&
+            pd.health + pd.healthBlue < before)
+            DamageStackManager.RecordDamage(source);
     }
 }

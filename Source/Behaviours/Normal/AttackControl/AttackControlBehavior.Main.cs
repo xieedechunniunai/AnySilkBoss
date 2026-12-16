@@ -61,7 +61,7 @@ namespace AnySilkBoss.Source.Behaviours.Normal
         // 丝球环绕攻击相关
         private FsmEvent? _silkBallAttackEvent;
         private SilkBallManager? _silkBallManager;
-        private List<GameObject> _activeSilkBalls = new List<GameObject>();
+        private readonly Common.SilkBallBatch _activeSilkBalls = new();
         private Coroutine? _silkBallSummonCoroutine;
 
         // 丝球攻击状态引用
@@ -86,7 +86,6 @@ namespace AnySilkBoss.Source.Behaviours.Normal
         private FsmFloat? _totalDistanceTraveled; // 累计移动距离
         private FsmVector2? _lastBallPosition;    // 上次生成丝球的位置
 
-        private FsmGameObject? _laceSlashObj;
         private FsmGameObject? _spikeFloorsX;
         private FsmEvent? _silkBallStaticEvent;
         private FsmEvent? _silkBallDashEvent;
@@ -419,6 +418,7 @@ namespace AnySilkBoss.Source.Behaviours.Normal
 
         public void StopAllSilkBallCoroutines()
         {
+            CancelRingRelease();
             if (_silkBallSummonCoroutine != null)
             {
                 StopCoroutine(_silkBallSummonCoroutine);

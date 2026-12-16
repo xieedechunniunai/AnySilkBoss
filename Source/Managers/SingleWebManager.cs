@@ -66,18 +66,26 @@ namespace AnySilkBoss.Source.Managers
         #endregion
 
         #region Scene Management
-        private void OnSceneLoaded(Scene scene, LoadSceneMode mode)
+        private int? _attachedScene;
+        internal void OnSceneLoaded(Scene scene, LoadSceneMode mode)
         {
-            if (scene.name != BossSceneName) return;
+            if (scene.name != BossSceneName || _attachedScene == scene.handle) return;
+            _attachedScene = scene.handle;
+
             
             // 如果已经初始化，只需要确保池子可用，不需要重新初始化
             if (_initialized && _poolContainer != null && _singleWebStrandPrefab != null)
             {
+                ClearPool();
+                GetStrandPatterns();
+                GetPattern1Template();
+                CacheAudioResources();
                 Log.Info($"[SingleWebManager] 检测到 BOSS 场景 {scene.name}，已初始化，跳过重复初始化");
                 return;
             }
             
             Log.Info($"检测到 BOSS 场景 {scene.name}，开始初始化 SingleWebManager...");
+            StopAllCoroutines();
             StartCoroutine(Initialize());
         }
 
@@ -109,6 +117,7 @@ namespace AnySilkBoss.Source.Managers
             GetPattern1Template();
             CacheAudioResources();  // 缓存音频资源
             yield return CreateSingleWebStrandPrefab();
+            if (_singleWebStrandPrefab == null) yield break;
 
             // 创建统一池容器 - 检查是否已存在，避免重复创建
             var existingPool = transform.Find("SingleWeb Pool");

@@ -277,12 +277,11 @@ namespace AnySilkBoss.Source.Behaviours.Normal
             // 在每个交汇点生成小丝球（等待0.5秒后生成，让丝网先出现）
             yield return new WaitForSeconds(0.5f);
 
-            var silkBalls = new List<Common.SilkBallBehavior>();
+            var silkBalls = new Common.SilkBallBatch();
             foreach (var point in intersectionPoints)
             {
                 Vector3 spawnPos = point;
 
-                // SpawnSilkBall会自动准备并开始追踪，不需要单独Release
                 var silkBall = _silkBallManager.SpawnSilkBall(spawnPos, 6f, 20f, 6f, 0.8f);
                 if (silkBall != null)
                 {
@@ -293,8 +292,7 @@ namespace AnySilkBoss.Source.Behaviours.Normal
             yield return new WaitForSeconds(0.66f);
             
             // 使用 EventRegister 全局广播释放事件
-            Log.Info($"=== 广播 SILK BALL RELEASE 事件，释P6 交点丝球 ===");
-            EventRegister.SendEvent("SILK BALL RELEASE");
+            silkBalls.ReleaseAll("P6", silkBalls.Count);
             
             Log.Info($"已生成并释放 {silkBalls.Count} 个小丝球");
         }

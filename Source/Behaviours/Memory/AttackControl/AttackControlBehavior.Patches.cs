@@ -596,7 +596,9 @@ namespace AnySilkBoss.Source.Behaviours.Memory
             {
                 getHandLDashReady,
                 getHandRDashReady,
-                allHandsReady
+                allHandsReady,
+                // 手部被击晕或被其它模组禁用时，避免 Attack Control 永久等待。
+                new Wait { time = new FsmFloat(4f), finishEvent = dashHandsReadyEvent }
             };
 
             // === 3. 设置 Dash Orbit Pre-Spin Wait 状态的动作（等待 0.3s） ===

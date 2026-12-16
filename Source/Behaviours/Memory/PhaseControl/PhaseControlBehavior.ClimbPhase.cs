@@ -5,6 +5,7 @@ using UnityEngine;
 using HutongGames.PlayMaker;
 using HutongGames.PlayMaker.Actions;
 using AnySilkBoss.Source.Tools;
+using AnySilkBoss.Source.Managers;
 using static AnySilkBoss.Source.Tools.FsmStateBuilder;
 namespace AnySilkBoss.Source.Behaviours.Memory
 {
@@ -66,11 +67,8 @@ namespace AnySilkBoss.Source.Behaviours.Memory
             staggerHitActions.Insert(0, new CallMethod
             {
                 behaviour = new FsmObject { Value = this },
-                methodName = new FsmString("PauseSpike") { Value = "PauseSpike" },
-                parameters = new FsmVar[]
-            {
-                new FsmVar(typeof(int)) { intValue = _currentPhase.Value }
-            },
+                methodName = new FsmString { Value = nameof(PauseSpike) },
+                parameters = new FsmVar[0]
             });
             staggerHitState.Actions = staggerHitActions.ToArray();
             // 注册新事件
@@ -81,7 +79,7 @@ namespace AnySilkBoss.Source.Behaviours.Memory
 
             // 批量创建爬升阶段状态
             var climbStates = CreateStates(_phaseControl.Fsm,
-                ("Climb Init Catch", "硬控玩家并移动到地面"),
+                ("Climb Init Catch", "等待战吼，玩家仍可操作"),
                 ("Climb Wait Roar", "等待Boss吼叫完成"),
                 ("Climb Silk Activate", "激活丝线缠绕"),
                 ("Climb Catch Effect", "播放音频、隐藏玩家、激活替身"),
@@ -260,34 +258,10 @@ namespace AnySilkBoss.Source.Behaviours.Memory
         /// </summary>
         private void AddClimbWaitRoarActions(FsmState waitState)
         {
-            // 此状态不添加任何动作，只等待 CLIMB ROAR DONE 事件
-            // 玩家的 Roar Lock 动画由原版 StartRoarEmitter 处理
-            // 小骑士MOD可能没有这个动画，但不影响流程
-            waitState.Actions = new FsmStateAction[0];
-        }
-
-        /// <summary>
-        /// 检查 tk2dSpriteAnimator 是否有指定的动画剪辑
-        /// </summary>
-        private bool HasAnimationClip(tk2dSpriteAnimator animator, string clipName)
-        {
-            if (animator == null || animator.Library == null) return false;
-            return animator.Library.clips.Any(c => c.name == clipName);
-        }
-
-        /// <summary>
-        /// 安全播放动画（如果动画不存在则跳过）
-        /// </summary>
-        private bool TryPlayAnimation(tk2dSpriteAnimator animator, string clipName)
-        {
-            if (animator == null) return false;
-            if (!HasAnimationClip(animator, clipName))
+            waitState.Actions = new FsmStateAction[]
             {
-                Log.Warn($"动画 '{clipName}' 不存在，跳过播放（小骑士MOD兼容）");
-                return false;
-            }
-            animator.Play(clipName);
-            return true;
+                new Wait { time = new FsmFloat(8f), finishEvent = FsmEvent.GetFsmEvent("CLIMB ROAR DONE") }
+            };
         }
 
         /// <summary>
@@ -434,64 +408,13 @@ namespace AnySilkBoss.Source.Behaviours.Memory
         {
             var actions = new List<FsmStateAction>();
 
-            // 1. 获取玩家位置并设置替身位置
-            if (_fsmHero != null && _fsmWebStrandCatchEffect != null)
+            // 与动画共用同一个过场拥有者，触发时再取玩家和场景实例。
+            actions.Add(new CallMethod
             {
-                // 设置替身位置到玩家位置
-                actions.Add(new SetPosition
-                {
-                    gameObject = new FsmOwnerDefault
-                    {
-                        OwnerOption = OwnerDefaultOption.SpecifyGameObject,
-                        GameObject = _fsmWebStrandCatchEffect,
-                        gameObject = _webStrandCatchEffect
-                    },
-                    vector = new FsmVector3(),
-                    x = _fsmHeroX ?? new FsmFloat { UseVariable = false, Value = 0f },
-                    y = _fsmHeroY ?? new FsmFloat { UseVariable = false, Value = 0f },
-                    z = new FsmFloat { UseVariable = false, Value = 0.006f },
-                    space = Space.World,
-                    everyFrame = false
-                });
-                // 3. 隐藏玩家（使用 SetMeshRendererEnabled）
-                actions.Add(new SetMeshRenderer
-                {
-                    gameObject = new FsmOwnerDefault
-                    {
-                        OwnerOption = OwnerDefaultOption.SpecifyGameObject,
-                        GameObject = _fsmHero
-                    },
-                    active = false
-                });
-                actions.Add(new MatchScaleSign
-                {
-                    Target = new FsmOwnerDefault
-                    {
-                        OwnerOption = OwnerDefaultOption.SpecifyGameObject,
-                        GameObject = _fsmWebStrandCatchEffect
-                    },
-                    MatchTo = _fsmHero,
-                    active = false
-                });
-                // 2. 激活替身
-                actions.Add(new ActivateGameObject
-                {
-                    gameObject = new FsmOwnerDefault
-                    {
-                        OwnerOption = OwnerDefaultOption.SpecifyGameObject,
-                        gameObject = _fsmWebStrandCatchEffect,
-                        GameObject = _webStrandCatchEffect
-                    },
-                    activate = new FsmBool(true) { Value = true },
-                    recursive = new FsmBool(false) { Value = false },
-                    resetOnExit = false,
-                    everyFrame = false
-                });
-            }
-            else
-            {
-                Log.Warn("Climb Catch Effect: _fsmHero 或 _fsmWebStrandCatchEffect 为 null，跳过视觉效果设置");
-            }
+                behaviour = new FsmObject { Value = this },
+                methodName = new FsmString { Value = nameof(ShowClimbCatch) },
+                parameters = System.Array.Empty<FsmVar>()
+            });
 
             // 4. 等待1.5秒（原始Catch到恢复的时间）
             actions.Add(new Wait
@@ -561,8 +484,7 @@ namespace AnySilkBoss.Source.Behaviours.Memory
             newActions.Add(catchEffectState.Actions[catchEffectState.Actions.Length - 1]);
 
             catchEffectState.Actions = newActions.ToArray();
-            catchEffectState.SaveActions();
-            catchEffectState.LoadActions();
+            // 保留运行时引用。SaveActions/LoadActions 会丢失未注册或临时的目标变量。
             Log.Info($"爬升阶段：Catch 音频动作已延迟添加（{audioActions.Count}个）");
         }
 
@@ -639,16 +561,7 @@ namespace AnySilkBoss.Source.Behaviours.Memory
                 everyFrame = false
             });
 
-            // ⚠️ 重要：保持原始FSM的指针复位逻辑
-            // 在进入爬升阶段后1秒，发送BLADES RETURN让指针回位
-            // 这是必要的，不能删除，否则指针可能永远收不到复位事件
-            actions.Add(new CallMethod
-            {
-                behaviour = new FsmObject { Value = this },
-                methodName = new FsmString("SendBladesReturnDelay") { Value = "SendBladesReturnDelay" },
-                parameters = new FsmVar[0]
-            });
-
+            // 六针已由 Climb Roar Done 发起两步复位。
             // 每帧监控玩家Y位置
             actions.Add(new CallMethod
             {
@@ -693,46 +606,8 @@ namespace AnySilkBoss.Source.Behaviours.Memory
                 everyFrame = false
             });
 
-            // 通知Boss Control结束漫游
-            actions.Add(new SendEventByName
-            {
-                eventTarget = new FsmEventTarget
-                {
-                    target = FsmEventTarget.EventTarget.GameObjectFSM,
-                    excludeSelf = new FsmBool(false),
-                    gameObject = new FsmOwnerDefault { OwnerOption = OwnerDefaultOption.UseOwner },
-                    fsmName = new FsmString("Control") { Value = "Control" }
-                },
-                sendEvent = new FsmString("CLIMB PHASE END") { Value = "CLIMB PHASE END" },
-                delay = new FsmFloat(0f),
-                everyFrame = false
-            });
-            actions.Add(new SendEventToRegister
-            { eventName = "BLADES RETURN" });
-
-            // ⚠️ 快速移动Boss回到战斗场地（Y=50附近）
-            actions.Add(new CallMethod
-            {
-                behaviour = new FsmObject { Value = this },
-                methodName = new FsmString("MoveBossBackToArena") { Value = "MoveBossBackToArena" },
-                parameters = new FsmVar[0]
-            });
-
-            // 重置C#端标志
-            actions.Add(new CallMethod
-            {
-                behaviour = new FsmObject { Value = this },
-                methodName = new FsmString("ResetClimbPhaseFlags") { Value = "ResetClimbPhaseFlags" },
-                parameters = new FsmVar[0]
-            });
-
-            // ⚠️ 等待2.5秒：1.5秒Boss移动 + 1秒额外缓冲，确保Boss完全返回后再进入下一阶段
-            actions.Add(new Wait
-            {
-                time = new FsmFloat(2.5f),
-                finishEvent = FsmEvent.Finished
-            });
-
+            actions.Add(new SendEventToRegister { eventName = "BLADES RETURN" });
+            actions.Add(new AnySilkBoss.Source.Actions.ClimbReturnAction());
             completeState.Actions = actions.ToArray();
         }
 
@@ -772,8 +647,10 @@ namespace AnySilkBoss.Source.Behaviours.Memory
                 CreateTransition(FsmEvent.GetFsmEvent("CLIMB COMPLETE"), completeState)
             };
 
-            // Complete -> Set P4 (FINISHED)
-            SetFinishedTransition(completeState, setP4State);
+            completeState.Transitions = new[]
+            {
+                CreateTransition(FsmEvent.GetFsmEvent(AnySilkBoss.Source.Actions.ClimbReturnAction.Arrived), setP4State)
+            };
 
             Log.Info("爬升阶段转换设置完成（新流程）");
         }
@@ -783,85 +660,20 @@ namespace AnySilkBoss.Source.Behaviours.Memory
         /// <summary>
         /// 获取玩家 GameObject（优先使用全局 Hero 变量，兼容小骑士MOD）
         /// </summary>
-        private GameObject? GetHeroGameObject()
+        private GameObject? GetHeroGameObject() => MemoryManager.GetCurrentHeroGameObject();
+
+        public void BeginClimbLock()
         {
-            // 优先使用全局 Hero 变量（小骑士MOD兼容）
-            var globalHeroVar = FsmVariables.GlobalVariables.GetFsmGameObject("Hero");
-            if (globalHeroVar != null && globalHeroVar.Value != null)
-            {
-                return globalHeroVar.Value;
-            }
-            // 回退到 HeroController.instance
-            return HeroController.instance?.gameObject;
+            ClimbLock.Begin(this);
+            if (_fsmHero != null) _fsmHero.Value = GetHeroGameObject();
         }
 
-        /// <summary>
-        /// Roar 结束后禁用玩家输入（简单的输入禁用，Roar 已处理完复杂状态）
-        /// 小骑士MOD已patch HeroController，直接使用即可
-        /// </summary>
+        public void ShowClimbCatch() => ClimbLock.ShowCatch(this, _webStrandCatchEffect);
+
         public void DisablePlayerInputAfterRoar()
         {
-            var heroObj = GetHeroGameObject();
-            if (heroObj == null)
-            {
-                Log.Error("DisablePlayerInputAfterRoar: 无法获取玩家对象");
-                return;
-            }
-
-            var hero = HeroController.instance;
-            if (hero == null)
-            {
-                Log.Error("DisablePlayerInputAfterRoar: HeroController.instance 为空");
-                return;
-            }
-
-            // 禁用玩家输入（小骑士MOD已patch这些方法）
-            GameManager._instance?.inputHandler?.StopAcceptingInput();
-            hero.RelinquishControl();
-            hero.StopAnimationControl();
-            hero.AffectedByGravity(false);
-
-            Log.Info("Roar结束后禁用玩家输入完成，开始平滑移动到地面");
-
-            // 平滑移动玩家到Y=133.57（保持X不变）
-            StartCoroutine(AnimatePlayerToGround(heroObj));
-        }
-
-        /// <summary>
-        /// 平滑移动玩家到地面Y=133.57
-        /// </summary>
-        private IEnumerator AnimatePlayerToGround(GameObject heroObj)
-        {
-            if (heroObj == null) yield break;
-
-            float startY = heroObj.transform.position.y;
-            float targetY = 133.57f;
-            float duration = 0.3f;
-            float elapsed = 0f;
-
-            while (elapsed < duration)
-            {
-                elapsed += Time.deltaTime;
-                float t = Mathf.Clamp01(elapsed / duration);
-                // 使用easeOutCubic缓动
-                float easeT = 1f - Mathf.Pow(1f - t, 3f);
-                float newY = Mathf.Lerp(startY, targetY, easeT);
-                heroObj.transform.position = new Vector3(
-                    heroObj.transform.position.x,
-                    newY,
-                    heroObj.transform.position.z
-                );
-                yield return null;
-            }
-
-            // 确保最终位置精确
-            heroObj.transform.position = new Vector3(
-                heroObj.transform.position.x,
-                targetY,
-                heroObj.transform.position.z
-            );
-
-            Log.Info($"玩家平滑移动到地面完成，最终Y={heroObj.transform.position.y:F2}");
+            ClimbLock.Align(this);
+            if (_fsmHero != null) _fsmHero.Value = GetHeroGameObject();
         }
 
         /// <summary>
@@ -874,54 +686,12 @@ namespace AnySilkBoss.Source.Behaviours.Memory
         }
 
         /// <summary>
-        /// 为下落做准备：恢复重力和显示
+        /// 恢复显示，过场锁在起身后恢复重力
         /// </summary>
         public void PreparePlayerForFall()
         {
-            var heroObj = GetHeroGameObject();
-            var hero = HeroController.instance;
-            
-            if (heroObj == null || hero == null)
-            {
-                Log.Error("PreparePlayerForFall: 无法获取玩家对象");
-                return;
-            }
-
-            // 恢复重力（小骑士MOD已patch）
-            hero.AffectedByGravity(true);
-
-            // 恢复英雄显示
-            var meshRenderer = heroObj.GetComponent<MeshRenderer>();
-            if (meshRenderer != null)
-            {
-                meshRenderer.enabled = true;
-                Log.Info("英雄MeshRenderer已恢复显示");
-            }
-
-            // 禁用Web Strand Catch Effect替身
-            DeactivateCatchEffect();
-
-            // 禁用丝线动画
+            ClimbLock.PrepareFall(this);
             DeactivateSilkYankAnimation();
-
-            Log.Info("玩家准备下落：重力已恢复，替身已禁用，丝线已禁用");
-        }
-
-        /// <summary>
-        /// 禁用捕捉效果（禁用替身）
-        /// </summary>
-        private void DeactivateCatchEffect()
-        {
-            var bossScene = GameObject.Find("Boss Scene");
-            if (bossScene != null)
-            {
-                var catchEffect = bossScene.transform.Find("Web Strand Catch Effect");
-                if (catchEffect != null)
-                {
-                    catchEffect.gameObject.SetActive(false);
-                    Log.Info("Web Strand Catch Effect已禁用");
-                }
-            }
         }
 
         #endregion
@@ -940,101 +710,14 @@ namespace AnySilkBoss.Source.Behaviours.Memory
         /// </summary>
         private IEnumerator ClimbPhasePlayerAnimationCoroutine()
         {
-            var heroObj = GetHeroGameObject();
-            var hero = HeroController.instance;
-            
-            if (heroObj == null || hero == null)
-            {
-                Log.Error("ClimbPhasePlayerAnimationCoroutine: 无法获取玩家对象");
-                yield break;
-            }
-
-            var tk2dAnimator = heroObj.GetComponent<tk2dSpriteAnimator>();
-            var rb = heroObj.GetComponent<Rigidbody2D>();
-
-            Log.Info("开始穿墙下落序列");
-
-            // 1. 保存原始图层
-            int originalLayer = heroObj.layer;
-            Vector3 currentPos = heroObj.transform.position;
-
-            // 2. 设置穿墙图层
-            heroObj.layer = LayerMask.NameToLayer("Ignore Raycast");
-            // 统一确保无敌状态
-            PlayerData.instance?.SetBool(nameof(PlayerData.isInvincible), true);
-
-            // 4. 计算X轴速度让玩家落到目标位置（X=40）
-            if (rb != null)
-            {
-                float targetX = 40f;
-                float currentX = currentPos.x;
-                float fallTime = 2.15f; // 实测下落时间
-
-                // 计算所需的X轴速度: vx = deltaX / t
-                float deltaX = targetX - currentX;
-                float velocityX = deltaX / fallTime;
-
-                // 设置X轴速度，Y轴由重力控制
-                rb.linearVelocity = new Vector2(velocityX, rb.linearVelocity.y);
-
-                Log.Info($"玩家下落计算 - 当前位置:({currentX:F2}, {currentPos.y:F2}), 目标X:{targetX}, X轴速度:{velocityX:F2}");
-            }
-
-            // 5. 播放 Weak Fall 动画（安全播放，动画不存在则跳过）
-            TryPlayAnimation(tk2dAnimator, "Weak Fall");
-
-            // 6. 监控 Y 轴，当 Y < 57 时恢复原始图层和无敌状态（此时还未落地）
-            while (heroObj != null && heroObj.transform.position.y >= 57f)
-            {
-                yield return null;
-            }
-
-            if (heroObj == null) yield break;
-
-            // 7. 恢复原始图层和无敌状态（玩家继续下落但不再穿墙）
-            heroObj.layer = originalLayer;
-            PlayerData.instance?.SetBool(nameof(PlayerData.isInvincible), false);
-            Log.Info($"玩家 Y < 57，恢复原始图层: {originalLayer}，当前位置: {heroObj.transform.position.y}");
-
-            // 8. 等待落地（Y <= 53.8）
-            while (heroObj != null && heroObj.transform.position.y > 53.8f)
-            {
-                yield return null;
-            }
-
-            if (heroObj == null) yield break;
-
-            Log.Info($"玩家落地，最终位置: {heroObj.transform.position.y}");
-            if (rb != null)
-                rb.linearVelocity = new Vector2(0f, rb.linearVelocity.y);
-
-            // 9. 播放恢复动画序列（安全播放，动画不存在则跳过）
-            if (tk2dAnimator != null)
-            {
-                if (TryPlayAnimation(tk2dAnimator, "FallToProstrate"))
-                    yield return new WaitForSeconds(1f);
-
-                if (TryPlayAnimation(tk2dAnimator, "ProstrateRiseToKneel"))
-                    yield return new WaitForSeconds(1f);
-
-                if (TryPlayAnimation(tk2dAnimator, "GetUpToIdle"))
-                    yield return new WaitForSeconds(0.3f);
-            }
-
-            // 10. 恢复玩家控制和动画控制（小骑士MOD已patch）
-            GameManager._instance?.inputHandler?.StartAcceptingInput();
-            hero.RegainControl();
-            hero.StartAnimationControl();
-
-            // 11. 玩家恢复可控后再启动爬升阶段攻击，避免落地硬直期间被攻击
+            yield return ClimbLock.Fall(this);
+            if (DeathManager.Retrying || !MemoryManager.InArena || MemoryManager.Exiting) yield break;
             if (_attackControl != null && !_climbAttackEventSent)
             {
-                _attackControl.SendEvent("CLIMB PHASE ATTACK");
                 _climbAttackEventSent = true;
-                Log.Info("玩家恢复可移动，已发送 CLIMB PHASE ATTACK 事件到 Attack Control FSM");
+                _attackControlBehavior?.BeginClimbAttacks();
+                _attackControl.SendEvent("CLIMB PHASE ATTACK");
             }
-
-            Log.Info("玩家动画控制完成，恢复控制权和输入");
         }
 
         /// <summary>
@@ -1042,7 +725,7 @@ namespace AnySilkBoss.Source.Behaviours.Memory
         /// </summary>
         public void MonitorPlayerClimbProgress()
         {
-            if (_climbCompleteEventSent) return;
+            if (_climbCompleteEventSent || ClimbLock.Active || !_climbAttackEventSent) return;
 
             var heroObj = GetHeroGameObject();
             if (heroObj == null) return;
@@ -1078,12 +761,7 @@ namespace AnySilkBoss.Source.Behaviours.Memory
                 {
                     _climbCompleteEventSent = true;
                     _climbPhaseCompleted = true;
-                    if (_attackControl != null && !_climbAttackEventSent)
-                    {
-                        _attackControl.SendEvent("CLIMB PHASE ATTACK");
-                        _climbAttackEventSent = true;
-                        Log.Info("玩家提前爬到顶，补发 CLIMB PHASE ATTACK 事件");
-                    }
+                    _attackControlBehavior?.StopClimbAttacks();
                     _phaseControl.SendEvent("CLIMB COMPLETE");
                     Log.Info("玩家到达目标高度，爬升阶段完成，发送 CLIMB COMPLETE 事件");
 
@@ -1148,14 +826,14 @@ namespace AnySilkBoss.Source.Behaviours.Memory
         /// </summary>
         public void ResetClimbPhaseFlags()
         {
+            // 自定义爬升跳过了原版的恢复事件。只唤醒等待 START 的 Reset，避免打断正常眩晕。
+            var stun = PlayMakerFSM.FindFsmOnGameObject(gameObject, "Stun Control");
+            if (stun != null && stun.ActiveStateName == "Reset")
+                stun.SendEvent("STUN CONTROL START");
             _climbCompleteEventSent = false;
             _climbAttackEventSent = false;  // 重置攻击事件标志
             _climbPhaseCompleted = false;
             _collapseGateDisabled = false;
-
-            // 恢复地刺系统（根据当前阶段重新启动循环）
-            var spikeFloorsParent = _bossScene?.transform.Find("Spike Floors")?.gameObject;
-            MemorySpikeFloorBehavior.ResumeSpikeSystem(spikeFloorsParent);
 
             Log.Info("爬升阶段标志已重置");
         }
@@ -1169,49 +847,6 @@ namespace AnySilkBoss.Source.Behaviours.Memory
             currentPos.z = 0.01f;
             transform.position = currentPos;
             Log.Info($"恢复Boss Z轴到0.01，当前位置: {transform.position}");
-        }
-
-        /// <summary>
-        /// 快速移动Boss回到战斗场地
-        /// </summary>
-        public void MoveBossBackToArena()
-        {
-            StartCoroutine(MoveBossBackToArenaCoroutine());
-        }
-
-        private IEnumerator MoveBossBackToArenaCoroutine()
-        {
-            Log.Info("开始快速移动Boss回到战斗场地");
-
-            Vector3 startPos = transform.position;
-            Vector3 targetPos = new Vector3(startPos.x, 136f, startPos.z); // 回到Y=136战斗区域
-            float duration = 1.5f; // 1.5秒快速移动
-            float elapsed = 0f;
-
-            while (elapsed < duration)
-            {
-                elapsed += Time.deltaTime;
-                float t = Mathf.SmoothStep(0f, 1f, elapsed / duration);
-                transform.position = Vector3.Lerp(startPos, targetPos, t);
-                yield return null;
-            }
-
-            transform.position = targetPos;
-            Log.Info($"Boss已回到战斗场地: {transform.position}");
-
-            // ⚠️ Boss返回完成后恢复碰撞器
-            var bossBehavior = GetComponent<MemoryBossBehavior>();
-            if (bossBehavior != null)
-            {
-                bossBehavior.EnableBossCollider();
-            }
-
-            // ⚠️ Boss完全恢复后，发送 CLIMB PHASE END 到 Attack Control 恢复攻击
-            if (_attackControl != null)
-            {
-                _attackControl.SendEvent("CLIMB PHASE END");
-                Log.Info("Boss完全恢复，已发送 CLIMB PHASE END 到 Attack Control 恢复攻击");
-            }
         }
 
         /// <summary>
@@ -1229,7 +864,7 @@ namespace AnySilkBoss.Source.Behaviours.Memory
             Log.Info("开始监控玩家X坐标以恢复collapse_gate");
 
             // 持续监控直到玩家X > 20或collapse_gate已恢复
-            while (heroObj != null && _collapseGate != null)
+            while (heroObj != null && _collapseGate != null && !_collapseGate.activeSelf)
             {
                 float playerX = heroObj.transform.position.x;
 

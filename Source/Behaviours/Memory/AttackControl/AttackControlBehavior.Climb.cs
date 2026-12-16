@@ -12,6 +12,34 @@ namespace AnySilkBoss.Source.Behaviours.Memory
 {
     internal partial class MemoryAttackControlBehavior
     {
+        private readonly List<Coroutine> _climbAttacks = new();
+        private bool _climbing;
+
+        internal void BeginClimbAttacks() => _climbing = true;
+
+        private void RunClimbAttack(IEnumerator routine)
+        {
+            if (!_climbing) return;
+            var running = StartCoroutine(routine);
+            if (running != null) _climbAttacks.Add(running);
+        }
+
+        internal void StopClimbAttacks()
+        {
+            if (!_climbing) return;
+            _climbing = false;
+            foreach (var attack in _climbAttacks)
+                if (attack != null) StopCoroutine(attack);
+            _climbAttacks.Clear();
+            // 两只手的分批发射运行在各自的组件上，结束爬升时也要停止。
+            if (handLBehavior != null) handLBehavior.StopAllCoroutines();
+            if (handRBehavior != null) handRBehavior.StopAllCoroutines();
+            _activeClimbPins.Clear();
+            _fwPinManager?.RecycleAllPinProjectiles();
+            _silkBallManager?.RecycleAllActiveSilkBalls();
+            Managers.MemoryManager.Instance?.GetComponent<Managers.SingleWebManager>()?.ClearPool();
+        }
+
         #region ClimbPin 攻击配置
         /// <summary>
         /// ClimbPin 攻击配置
@@ -194,7 +222,7 @@ namespace AnySilkBoss.Source.Behaviours.Memory
         public void ExecuteClimbNeedleAttack()
         {
             Log.Info("执行爬升阶段针攻击（随机Hand）");
-            StartCoroutine(ClimbNeedleAttackCoroutine());
+            RunClimbAttack(ClimbNeedleAttackCoroutine());
         }
 
         private IEnumerator ClimbNeedleAttackCoroutine()
@@ -222,7 +250,7 @@ namespace AnySilkBoss.Source.Behaviours.Memory
         public void ExecuteClimbSilkBallAttack()
         {
             Log.Info("执行爬升阶段丝球攻击（四角生成）");
-            StartCoroutine(ClimbSilkBallAttackCoroutine());
+            RunClimbAttack(ClimbSilkBallAttackCoroutine());
         }
 
         private IEnumerator ClimbSilkBallAttackCoroutine()
@@ -250,7 +278,7 @@ namespace AnySilkBoss.Source.Behaviours.Memory
                 playerPos + new Vector3(offset, offset, 0f),
                 playerPos + new Vector3(offset, -offset, 0f)
             };
-            var ballObjects = new List<GameObject>();
+            var ballObjects = new Common.SilkBallBatch();
             foreach (var pos in positions)
             {
                 // 使用统一版本的丝球
@@ -265,17 +293,13 @@ namespace AnySilkBoss.Source.Behaviours.Memory
 
                 if (behavior != null)
                 {
-                    ballObjects.Add(behavior.gameObject);
-                    behavior.gameObject.LocateMyFSM("Control").SendEvent("PREPARE");
-                    behavior.isPrepared = true;
-                    Log.Info($"在位置 {pos} 生成追踪丝球");
+                    ballObjects.Add(behavior);
                 }
             }
 
             yield return new WaitForSeconds(0.6f);
 
-            Log.Info("=== 广播 SILK BALL RELEASE 事件，释放爬升阶段丝球 ===");
-            EventRegister.SendEvent("SILK BALL RELEASE");
+            ballObjects.ReleaseAll("Climb", positions.Length);
 
             yield return new WaitForSeconds(1f);
         }
@@ -333,7 +357,7 @@ namespace AnySilkBoss.Source.Behaviours.Memory
         public void ExecuteClimbPinAttack()
         {
             Log.Info("执行爬升阶段 ClimbPin 攻击");
-            StartCoroutine(ClimbPinAttackCoroutine());
+            RunClimbAttack(ClimbPinAttackCoroutine());
         }
 
         /// <summary>
@@ -515,7 +539,7 @@ namespace AnySilkBoss.Source.Behaviours.Memory
         public void ExecuteClimbOrbitAttack()
         {
             Log.Info("执行爬升阶段 ClimbOrbit 攻击（双 Hand 环绕）");
-            StartCoroutine(ClimbOrbitAttackCoroutine());
+            RunClimbAttack(ClimbOrbitAttackCoroutine());
         }
 
         /// <summary>
@@ -563,7 +587,7 @@ namespace AnySilkBoss.Source.Behaviours.Memory
         public void ExecuteClimbSilkBallWithWebAttack()
         {
             Log.Info("执行爬升阶段 ClimbSilkBall 攻击（单个丝球 + 旋转丝网）");
-            StartCoroutine(ClimbSilkBallWithWebAttackCoroutine());
+            RunClimbAttack(ClimbSilkBallWithWebAttackCoroutine());
         }
 
         /// <summary>
@@ -606,16 +630,15 @@ namespace AnySilkBoss.Source.Behaviours.Memory
 
             if (behavior != null)
             {
-                behavior.gameObject.LocateMyFSM("Control").SendEvent("PREPARE");
-                behavior.isPrepared = true;
+                int generation = behavior.Generation;
 
                 yield return new WaitForSeconds(0.5f);
 
                 // 释放丝球
-                behavior.SendFsmEvent("SILK BALL RELEASE");
+                if (behavior == null || !behavior.Release(generation)) yield break;
 
                 // 生成旋转丝网（跟随丝球并持续旋转）
-                yield return StartCoroutine(SpawnCrossWebsForSilkBall(behavior.transform, 4));
+                yield return SpawnCrossWebsForSilkBall(behavior.transform, 4);
             }
 
             yield return new WaitForSeconds(2f);

@@ -39,6 +39,7 @@ namespace AnySilkBoss.Source.Behaviours.Memory
 
         // 私有变量
         private PlayMakerFSM? controlFSM;        // Control FSM
+        private void LateUpdate() => BladeMotion.CheckOrbitFacing(controlFSM);
         private PlayMakerFSM? tinkFSM;           // Tink FSM(貌似没用)
         private Transform? playerTransform;      // 玩家Transform
                                                  // 运行时缓存：新增的FSM变量引用，确保动作字段绑定到同一实例
@@ -51,7 +52,6 @@ namespace AnySilkBoss.Source.Behaviours.Memory
         private FsmEvent? _dashOrbitStartEvent;
         private FsmEvent? _pinArrayEnterEvent;
         private FsmEvent? _pinArrayAttackEvent;
-        private FsmState? _shootState;
         private FsmState? _pinArrayMoveToSlotState;
         private FsmState? _pinArrayAimState;
 
@@ -66,7 +66,7 @@ namespace AnySilkBoss.Source.Behaviours.Memory
             parentHandName = handName;
             parentHand = hand;
             // 查找玩家
-            var heroController = FindFirstObjectByType<HeroController>();
+            var heroController = HeroController.instance;
             if (heroController != null)
             {
                 playerTransform = heroController.transform;
@@ -93,7 +93,7 @@ namespace AnySilkBoss.Source.Behaviours.Memory
                     tinkFSM = fsm;
                 }
             }
-            _pinManager = FindFirstObjectByType<FWPinManager>();
+            _pinManager = MemoryManager.Instance?.GetComponent<FWPinManager>();
             if (_pinManager == null)
             {
                 Log.Warn($"[MemoryFingerBlade {bladeIndex}] 未找到 FWPinManager，Pin 发射功能将不可用");
@@ -116,6 +116,7 @@ namespace AnySilkBoss.Source.Behaviours.Memory
             ModifyAnticPullState();  // 修改 Antic Pull 状态的等待时间
             ModifyAnticPauseState(); // 修改 Antic Pause 状态，添加二阶段追踪判断
             ModifyShootState();
+            BladeMotion.BindShot(controlFSM);
             ModifyThunkState();      // 修改 Thunk 状态，重置 Damager layer
             InitializePinArraySpecialStates();
             // 添加环绕攻击全局转换
@@ -283,7 +284,7 @@ namespace AnySilkBoss.Source.Behaviours.Memory
                 attackAngleVar.Value = attackAngle;
             }
 
-            transform.rotation = Quaternion.Euler(0f, 0f, attackAngle + 180f);
+            BladeMotion.FaceShot(transform, attackAngle);
         }
 
         /// <summary>
@@ -815,6 +816,7 @@ namespace AnySilkBoss.Source.Behaviours.Memory
             // 计算攻击方向（从当前位置指向玩家）
             Vector3 attackDirection = (playerPosition - currentPosition).normalized;
             float attackAngle = Mathf.Atan2(attackDirection.y, attackDirection.x) * Mathf.Rad2Deg - 3f;
+            BladeMotion.FaceShot(transform, attackAngle);
 
             // 设置Attack Rotation（攻击旋转角度）
             var attackRotationVar = controlFSM.FsmVariables.GetFsmFloat("Attack Rotation");
@@ -1463,7 +1465,8 @@ namespace AnySilkBoss.Source.Behaviours.Memory
             {
                 pinFsm.SendEvent("DIRECT_FIRE");
                 // 进入 Antic 后等待 0.5s 再触发 ATTACK 事件，让 FSM 继续攻击流程
-                StartCoroutine(DelayedAttack(pinFsm));
+                // 随飞针停用而取消，避免旧发射器向已经重新借出的同一根针发事件。
+                pinFsm.StartCoroutine(DelayedAttack(pinFsm));
             }
             else
             {
@@ -1477,7 +1480,7 @@ namespace AnySilkBoss.Source.Behaviours.Memory
         private IEnumerator DelayedAttack(PlayMakerFSM fsm)
         {
             yield return new WaitForSeconds(0.5f);
-            if (fsm != null)
+            if (fsm != null && fsm.isActiveAndEnabled && fsm.ActiveStateName == "Thread Pull")
             {
                 fsm.SendEvent("ATTACK");
             }

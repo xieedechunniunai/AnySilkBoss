@@ -36,6 +36,7 @@ namespace AnySilkBoss.Source.Behaviours.Memory
         private bool _isAttacking = false;            // 是否正在攻击
         private int _currentPhase = 1;                // 当前阶段
         
+        private static int _epoch;
         private static bool _isSpikeSystemPaused = false;  // 地刺系统是否暂停（PinArray 期间）
         private static int _pausedPhase = 1;               // 暂停时的阶段（用于恢复）
         #endregion
@@ -268,16 +269,19 @@ namespace AnySilkBoss.Source.Behaviours.Memory
             Log.Debug($"[SpikeFloor {spikeIndex}] 攻击结束，触发下一个地刺");
             
             // 延迟触发下一个地刺
-            StartCoroutine(TriggerNextSpikeDelayed());
+            if (!_isSpikeSystemPaused && isActiveAndEnabled) StartCoroutine(TriggerNextSpikeDelayed(_epoch));
         }
 
         /// <summary>
         /// 延迟触发下一个地刺
         /// </summary>
-        private IEnumerator TriggerNextSpikeDelayed()
+        private IEnumerator TriggerNextSpikeDelayed(int epoch)
         {
             yield return new WaitForSeconds(chainTriggerDelay);
-            TriggerNextSpike();
+            if (epoch != _epoch || !isActiveAndEnabled || _spikeFloorsParent == null) yield break;
+            int active = _spikeFloorsParent.GetComponentsInChildren<MemorySpikeFloorBehavior>()
+                .Count(spike => spike.CountsAsActiveSpike());
+            if (ArenaRules.Shortfall(_currentPhase, active) > 0) TriggerNextSpike();
         }
 
         /// <summary>
@@ -341,7 +345,7 @@ namespace AnySilkBoss.Source.Behaviours.Memory
                 
                 // 检查是否有 Extra Tag（通过检查 FSM 变量或标签）
                 var behavior = child.GetComponent<MemorySpikeFloorBehavior>();
-                if (behavior != null && behavior._isAttacking) continue; // 跳过正在攻击的
+                if (behavior != null && !behavior.IsIdle()) continue; // 跳过正在攻击的
 
                 // 检查 FSM 状态（如果在 Idle 状态则为空闲）
                 var fsm = FSMUtility.LocateMyFSM(child.gameObject, "Control");
@@ -356,7 +360,8 @@ namespace AnySilkBoss.Source.Behaviours.Memory
                 }
             }
 
-            return closestSpike;
+            // 六组全部激活时，刚结束的这一组可能是唯一空闲项。
+            return closestSpike != null ? closestSpike : (IsIdle() ? gameObject : null);
         }
 
         /// <summary>
@@ -392,7 +397,19 @@ namespace AnySilkBoss.Source.Behaviours.Memory
         /// </summary>
         public bool IsIdle()
         {
-            return !_isAttacking && _controlFsm != null && _controlFsm.ActiveStateName == "Idle";
+            return _isInitialized && !_isAttacking && _controlFsm != null && _controlFsm.ActiveStateName == "Idle";
+        }
+
+        /// <summary>
+        /// 仅统计真正已经进入攻击流程的地刺；未初始化或 Init 状态不算活跃。
+        /// </summary>
+        public bool CountsAsActiveSpike()
+        {
+            if (_controlFsm == null) return false;
+            if (_isAttacking) return true;
+
+            string stateName = _controlFsm.ActiveStateName;
+            return !string.IsNullOrEmpty(stateName) && stateName != "Idle" && stateName != "Init";
         }
 
         #endregion
@@ -471,8 +488,9 @@ namespace AnySilkBoss.Source.Behaviours.Memory
         /// </summary>
         public static void PauseSpikeSystem(int currentPhase = 1)
         {
+            _epoch++;
             _isSpikeSystemPaused = true;
-            _pausedPhase = currentPhase;
+            _pausedPhase = Mathf.Clamp(currentPhase, 1, 6);
             Log.Info($"[SpikeFloor] 地刺系统已暂停（当前阶段 P{currentPhase}）");
         }
 
@@ -480,16 +498,25 @@ namespace AnySilkBoss.Source.Behaviours.Memory
         /// 恢复地刺系统（PinArray 结束后调用）
         /// 会根据暂停时的阶段重新启动地刺循环
         /// </summary>
-        public static void ResumeSpikeSystem(GameObject? spikeFloorsParent)
+        public static void ResumeSpikeSystem(GameObject? spikeFloorsParent, int phase = 0)
         {
+            if (!_isSpikeSystemPaused) return;
             _isSpikeSystemPaused = false;
-            Log.Info($"[SpikeFloor] 地刺系统已恢复（阶段 P{_pausedPhase}）");
-            
-            // 重新启动地刺循环：根据阶段触发对应数量的地刺
-            if (spikeFloorsParent != null)
-            {
-                TriggerSpikeAttacks(spikeFloorsParent, _pausedPhase);
-            }
+            if (spikeFloorsParent == null) return;
+            int target = phase > 0 ? Mathf.Clamp(phase, 1, 6) : _pausedPhase;
+            SetAllSpikesPhase(spikeFloorsParent, target);
+            int active = spikeFloorsParent.GetComponentsInChildren<MemorySpikeFloorBehavior>()
+                .Count(spike => spike.CountsAsActiveSpike());
+            int missing = ArenaRules.Shortfall(target, active);
+            if (missing > 0) TriggerSpikeAttacks(spikeFloorsParent, missing);
+            Log.Info($"[SpikeFloor] P{target} active={active} missing={missing}");
+        }
+
+        public static void ResetSystem()
+        {
+            _epoch++;
+            _isSpikeSystemPaused = false;
+            _pausedPhase = 1;
         }
 
         /// <summary>

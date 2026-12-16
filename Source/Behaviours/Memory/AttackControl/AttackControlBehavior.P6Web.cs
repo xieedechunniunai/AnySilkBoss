@@ -56,6 +56,7 @@ namespace AnySilkBoss.Source.Behaviours.Memory
         
         // P6 Domain Slash 完成事件（不使用 FINISHED）
         private FsmEvent? _p6DomainSlashDoneEvent;
+        private bool _domainOwned;
 
         /// <summary>
         /// 修改Rubble Attack?状态，添加P6 Web Attack监听
@@ -145,7 +146,7 @@ namespace AnySilkBoss.Source.Behaviours.Memory
                 return;
             }
 
-            StartCoroutine(ExecuteDomainSlashCoroutine());
+            StartSpecial(ExecuteDomainSlashCoroutine(), "P6 DOMAIN SLASH DONE", 24f);
         }
 
         /// <summary>
@@ -168,6 +169,7 @@ namespace AnySilkBoss.Source.Behaviours.Memory
             // 1. 准备阶段：领域激活（无敌逻辑已移除，改用基础减伤层数）
             if (_domainBehavior != null && gameObject != null)
             {
+                _domainOwned = true;
                 _domainBehavior.ActivateDomain(transform.position, _initialRadius);
             }
             
@@ -190,7 +192,7 @@ namespace AnySilkBoss.Source.Behaviours.Memory
                 Log.Info($"=== 第{wave}波攻击开始 ===");
 
                 // 执行本波web攻击
-                yield return StartCoroutine(ExecuteWave(wave));
+                yield return ExecuteWave(wave);
 
                 if (BigSilkBallPhaseGuard.IsActive)
                 {
@@ -220,6 +222,7 @@ namespace AnySilkBoss.Source.Behaviours.Memory
                 _domainBehavior.DeactivateDomain();
             }
 
+            _domainOwned = false; // 正常淡出交还给 DomainBehavior
             Log.Info("=== P6 领域次元斩执行完成 ===");
 
             // 发送 P6 DOMAIN SLASH DONE 事件（不使用 FINISHED）
@@ -234,6 +237,7 @@ namespace AnySilkBoss.Source.Behaviours.Memory
             Log.Info("[MemoryAttackControl] 大丝球阶段打断 P6 领域次元斩");
             CleanupAllWebs();
             _domainBehavior?.DeactivateDomain();
+            _domainOwned = false;
             _attackControlFsm?.SendEvent("P6 DOMAIN SLASH DONE");
         }
 
@@ -276,7 +280,7 @@ namespace AnySilkBoss.Source.Behaviours.Memory
             Log.Info($"第{waveIndex}波：需要{totalSlotsNeeded}个位置，新增{newSlotsNeeded}个位置");
 
             // 获取玩家位置
-            var heroController = FindFirstObjectByType<HeroController>();
+            var heroController = HeroController.instance;
             Vector3 playerPos = heroController != null ? heroController.transform.position : transform.position;
 
             // 创建新位置
@@ -288,13 +292,11 @@ namespace AnySilkBoss.Source.Behaviours.Memory
             }
 
             // 激活所有位置的web攻击
-            List<Coroutine> attackCoroutines = new List<Coroutine>();
             int audibleSlotIndex = totalSlotsNeeded > 0 ? Random.Range(0, totalSlotsNeeded) : -1;
             for (int i = 0; i < totalSlotsNeeded && i < _webSlots.Count; i++)
             {
                 var slot = _webSlots[i];
-                var coroutine = StartCoroutine(ActivateSlotWeb(slot, i == audibleSlotIndex));
-                attackCoroutines.Add(coroutine);
+                ActivateSlotWeb(slot, i == audibleSlotIndex);
             }
 
             // 等待所有web攻击完成（预警延迟 + 攻击持续时间）
@@ -399,17 +401,17 @@ namespace AnySilkBoss.Source.Behaviours.Memory
         /// <summary>
         /// 激活单个位置的web攻击（双web轮换）
         /// </summary>
-        private IEnumerator ActivateSlotWeb(WebSlotInfo slot, bool audioEnabled)
+        private void ActivateSlotWeb(WebSlotInfo slot, bool audioEnabled)
         {
             if (BigSilkBallPhaseGuard.IsActive)
             {
-                yield break;
+                return;
             }
 
             if (_singleWebManager == null)
             {
                 Log.Warn("SingleWebManager未找到，无法激活web");
-                yield break;
+                return;
             }
 
             // 选择当前使用的web索引

@@ -20,6 +20,7 @@ internal static class BossPatches
     [HarmonyPatch(typeof(PlayMakerFSM), "Start")]
     private static void ModifyBoss(PlayMakerFSM __instance)
     {
+        if (!Plugin.IsInBossRoom && __instance.gameObject.scene.name != MemoryManager.Arena) return;
         if (__instance.name == "Silk Boss" && __instance.FsmName == "Control")
         {
             HandleBossControl(__instance);

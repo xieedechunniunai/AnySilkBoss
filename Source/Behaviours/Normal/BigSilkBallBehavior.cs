@@ -416,17 +416,13 @@ internal class BigSilkBallBehavior : MonoBehaviour
         AddFinalBurstTransitions(finalBurstState, destroyState);
 
         // 初始化 FSM 数据和事件
+        controlFSM.Fsm.StartState = initState.Name;
         controlFSM.Fsm.InitData();
 
         // 设置初始状态
-        var fsmType = controlFSM.Fsm.GetType();
-        var startedField = fsmType.GetField("started", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance);
-        if (startedField != null)
-        {
-            startedField.SetValue(controlFSM.Fsm, true);
-        }
-
-        controlFSM.Fsm.SetState(initState.Name);
+        if (!controlFSM.Fsm.Started) controlFSM.Fsm.Start();
+        // 动态添加的 PlayMakerFSM 可能已经持有默认 State 1，即使 StartState 已修改。
+        if (controlFSM.ActiveStateName != initState.Name) controlFSM.SetState(initState.Name);
         Log.Info($"=== 大丝球 Control FSM 创建完成，当前状态: {controlFSM.Fsm.ActiveStateName} ===");
     }
 
@@ -921,46 +917,33 @@ internal class BigSilkBallBehavior : MonoBehaviour
             behavior.canBeAbsorbed = true;
 
             // 启动过期回收机制（15秒后自动回收，防止遗留）
-            StartCoroutine(RecycleAbsorbBallAfterTimeout(behavior, 15f));
+            StartCoroutine(RecycleAbsorbBallAfterTimeout(behavior, behavior.Generation, 15f));
 
             // 延迟发送PREPARE和RELEASE事件（等待FSM初始化）
-            StartCoroutine(ReleaseAbsorbBall(behavior.gameObject));
+            StartCoroutine(ReleaseAbsorbBall(behavior, behavior.Generation));
         }
     }
 
     /// <summary>
     /// 延迟释放吸收小丝球（等待FSM初始化）
     /// </summary>
-    private IEnumerator ReleaseAbsorbBall(GameObject silkBall)
+    private IEnumerator ReleaseAbsorbBall(SilkBallBehavior ball, int generation)
     {
-        // 等待一帧确保FSM完全初始化
-        yield return null;
-
-        if (silkBall != null)
-        {
-            var fsm = silkBall.GetComponent<PlayMakerFSM>();
-            if (fsm != null)
-            {
-                // 先发送PREPARE事件
-                fsm.SendEvent("PREPARE");
-                yield return new WaitForSeconds(0.1f);
-                // 再发送RELEASE事件
-                fsm.SendEvent("SILK BALL RELEASE");
-            }
-        }
+        yield return new WaitForSeconds(0.1f);
+        if (ball != null) ball.Release(generation);
     }
 
     /// <summary>
     /// 过期回收吸收小丝球（防止遗留）
     /// </summary>
-    private IEnumerator RecycleAbsorbBallAfterTimeout(SilkBallBehavior behavior, float timeout)
+    private IEnumerator RecycleAbsorbBallAfterTimeout(SilkBallBehavior behavior, int generation, float timeout)
     {
         yield return new WaitForSeconds(timeout);
 
         // ⚠️ 严格检查：只回收仍然active且canBeAbsorbed的丝球
         // 如果丝球已经被回收（撞墙、撞玩家等），就不要再次回收
         if (behavior != null && behavior.gameObject != null &&
-            behavior.isActive && behavior.canBeAbsorbed)
+            behavior.IsCurrent(generation) && behavior.canBeAbsorbed)
         {
             Log.Info($"吸收小丝球超时 ({timeout}秒)，自动回收");
             behavior.RecycleToPoolWithZTransition();
@@ -1067,9 +1050,8 @@ internal class BigSilkBallBehavior : MonoBehaviour
                 if (fsm != null)
                 {
                     // 先发送PREPARE事件
-                    fsm.SendEvent("PREPARE");
-                    // 延迟后发送RELEASE事件并设置速度
-                    StartCoroutine(SetShootBallVelocityWithPrepare(fsm, rb, shootDirection * finalShootSpeed));
+                        // 延迟后发送RELEASE事件并设置速度
+                    StartCoroutine(SetShootBallVelocityWithPrepare(behavior, behavior.Generation, rb, shootDirection * finalShootSpeed));
                 }
             }
         }
@@ -1078,13 +1060,15 @@ internal class BigSilkBallBehavior : MonoBehaviour
     /// <summary>
     /// 设置抛射小丝球的速度（通过事件触发）
     /// </summary>
-    private IEnumerator SetShootBallVelocityWithPrepare(PlayMakerFSM fsm, Rigidbody2D rb, Vector2 velocity)
+    private IEnumerator SetShootBallVelocityWithPrepare(SilkBallBehavior ball, int generation, Rigidbody2D rb, Vector2 velocity)
     {
         // 等待PREPARE完成
         yield return new WaitForSeconds(0.1f);
         // 通过事件触发 Has Gravity 状态，而不是直接 SetState
-        fsm.SendEvent("HAS_GRAVITY");
+        if (ball == null || !ball.IsCurrent(generation)) yield break;
+        ball.SendFsmEvent("HAS_GRAVITY");
         yield return null;
+        if (ball == null || !ball.IsCurrent(generation)) yield break;
         if (rb != null)
         {
             rb.linearVelocity = velocity;
@@ -1272,7 +1256,7 @@ internal class BigSilkBallBehavior : MonoBehaviour
         if (phaseControlBehavior != null)
         {
             Log.Info($"通知 PhaseControl: {eventName}");
-            phaseControlBehavior.OnBigSilkBallEvent(eventName);
+            phaseControlBehavior.OnBigSilkBallEvent(gameObject, eventName);
         }
         else
         {

@@ -167,7 +167,7 @@ namespace AnySilkBoss.Source.Behaviours.Memory
         /// </summary>
         public void ExecuteBlastBurst1Attack()
         {
-            StartCoroutine(BlastBurst1AttackCoroutine());
+            StartSpecial(BlastBurst1AttackCoroutine(), "BLAST BURST 1 DONE");
         }
 
         /// <summary>
@@ -182,6 +182,8 @@ namespace AnySilkBoss.Source.Behaviours.Memory
             if (_blastManagerRef == null)
             {
                 Log.Warn("[BlastBurst1] FWBlastManager 未找到");
+                yield return null;
+                _attackControlFsm?.SendEvent("BLAST BURST 1 DONE");
                 yield break;
             }
 
@@ -301,7 +303,7 @@ namespace AnySilkBoss.Source.Behaviours.Memory
         /// </summary>
         public void ExecuteBlastBurst2Attack()
         {
-            StartCoroutine(BlastBurst2AttackCoroutine());
+            StartSpecial(BlastBurst2AttackCoroutine(), "BLAST BURST 2 DONE");
         }
 
         /// <summary>
@@ -313,11 +315,13 @@ namespace AnySilkBoss.Source.Behaviours.Memory
             if (_blastManagerRef == null)
             {
                 Log.Warn("[BlastBurst2] FWBlastManager 未找到");
+                yield return null;
+                _attackControlFsm?.SendEvent("BLAST BURST 2 DONE");
                 yield break;
             }
 
             // 1. 淡入黑屏
-            yield return StartCoroutine(FadeToBlack(0.3f));
+            yield return FadeToBlack(0.3f);
 
             // 2. 黑屏保持 0.3s
             yield return new WaitForSeconds(0.3f);
@@ -352,7 +356,7 @@ namespace AnySilkBoss.Source.Behaviours.Memory
             yield return new WaitForSeconds(0.5f);
 
             // 7. 淡出黑屏
-            yield return StartCoroutine(FadeFromBlack(0.3f));
+            yield return FadeFromBlack(0.3f);
 
             Log.Info($"[BlastBurst2] 攻击完成，共 {totalBlasts} 个爆炸（含 {predictiveBlasts} 个预判）");
 
@@ -374,8 +378,10 @@ namespace AnySilkBoss.Source.Behaviours.Memory
                 var spriteRenderer = fader.GetComponent<SpriteRenderer>();
                 if (spriteRenderer != null)
                 {
+                    _ownedFader = spriteRenderer;
+                    _previousFade = spriteRenderer.color;
                     float elapsed = 0f;
-                    Color startColor = new Color(0, 0, 0, 0);
+                    Color startColor = _previousFade;
                     Color endColor = new Color(0, 0, 0, 1);
                     while (elapsed < duration)
                     {
@@ -402,7 +408,7 @@ namespace AnySilkBoss.Source.Behaviours.Memory
                 {
                     float elapsed = 0f;
                     Color startColor = new Color(0, 0, 0, 1);
-                    Color endColor = new Color(0, 0, 0, 0);
+                    Color endColor = _previousFade;
                     while (elapsed < duration)
                     {
                         elapsed += Time.deltaTime;
@@ -484,7 +490,7 @@ namespace AnySilkBoss.Source.Behaviours.Memory
         /// </summary>
         public void ExecuteBlastBurst3Attack()
         {
-            StartCoroutine(BlastBurst3AttackCoroutine());
+            StartSpecial(BlastBurst3AttackCoroutine(), "BLAST BURST 3 DONE");
         }
 
         /// <summary>
@@ -497,6 +503,8 @@ namespace AnySilkBoss.Source.Behaviours.Memory
             if (_blastManagerRef == null)
             {
                 Log.Warn("[BlastBurst3] FWBlastManager 未找到");
+                yield return null;
+                _attackControlFsm?.SendEvent("BLAST BURST 3 DONE");
                 yield break;
             }
 

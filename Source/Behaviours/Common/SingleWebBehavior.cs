@@ -35,6 +35,9 @@ namespace AnySilkBoss.Source.Behaviours.Common
 
         // 高级功能（来自 Memory 版本）
         private Transform? _followTarget;
+        private SilkBallBehavior? _followBall;
+        private int _targetGeneration;
+        internal int Generation { get; private set; }
         private Vector3 _followOffset = Vector3.zero;
         private bool _enableFollowTarget = false;
         private bool _enableContinuousRotation = false;
@@ -96,6 +99,10 @@ namespace AnySilkBoss.Source.Behaviours.Common
                 return;
             }
 
+            // 原来的球消散时，让最后一波在原位完成，不跟随复用同一实例的新招式。
+            if (_enableFollowTarget && (_followTarget == null ||
+                (_followBall != null && !_followBall.IsCurrent(_targetGeneration))))
+                ConfigureFollowTarget(null);
             if (_enableFollowTarget && _followTarget != null)
             {
                 transform.position = _followTarget.position + _followOffset;
@@ -374,6 +381,8 @@ namespace AnySilkBoss.Source.Behaviours.Common
         public void ConfigureFollowTarget(Transform? target, Vector3? offset = null)
         {
             _followTarget = target;
+            _followBall = target != null ? target.GetComponent<SilkBallBehavior>() : null;
+            _targetGeneration = _followBall != null ? _followBall.Generation : 0;
             _followOffset = offset ?? Vector3.zero;
             _enableFollowTarget = target != null;
         }
@@ -418,6 +427,7 @@ namespace AnySilkBoss.Source.Behaviours.Common
                 yield break;
             }
 
+            Generation++;
             _isAttacking = true;
             _isAvailable = false;  // 开始冷却
 
@@ -502,6 +512,7 @@ namespace AnySilkBoss.Source.Behaviours.Common
         private void ResetDynamicSettings()
         {
             _followTarget = null;
+            _followBall = null;
             _followOffset = Vector3.zero;
             _enableFollowTarget = false;
             _enableContinuousRotation = false;

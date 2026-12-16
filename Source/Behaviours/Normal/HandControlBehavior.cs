@@ -47,7 +47,7 @@ namespace AnySilkBoss.Source.Behaviours.Normal
             Log.Info($"初始化手部: {handName}");
 
             // 查找玩家
-            var heroController = FindFirstObjectByType<HeroController>();
+            var heroController = HeroController.instance;
             if (heroController != null)
             {
                 playerTransform = heroController.transform;
@@ -58,16 +58,14 @@ namespace AnySilkBoss.Source.Behaviours.Normal
             }
 
             // 获取手部的FSM
-            handFSM = GetComponent<PlayMakerFSM>();
-            if (handFSM != null)
+            handFSM = FSMUtility.LocateMyFSM(gameObject, "Hand Control");
+            if (handFSM == null)
             {
-            }
-            else
-            {
-                Log.Warn($"{handName} 未找到FSM");
+                Log.Warn($"{handName} 未找到 Hand Control，保留原行为");
+                yield break;
             }
 
-            // 初始化Finger Blades
+            FsmStateBuilder.RepairHandDashTransition(handFSM);
             InitializeFingerBlades();
 
             // 添加环绕攻击状态（在Hand初始化完成后）
