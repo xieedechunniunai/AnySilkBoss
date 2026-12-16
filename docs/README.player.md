@@ -23,13 +23,13 @@
 
 ### 安装与更新
 
-本模组使用 **BepInEx 5**。从下面三种方法中选一种，更新时请只保留一份启用的 `AnySilkBoss.dll`。
+前置为 silksong_modding 维护的 [BepInExPack Silksong 1.0.3](https://thunderstore.io/c/hollow-knight-silksong/p/silksong_modding/BepInExPack_Silksong/)，使用 BepInEx 5。从下面三种方法中选一种，更新时请只保留一份启用的 `AnySilkBoss.dll`。
 
 - **Thunderstore / r2modman**　选择《空洞骑士：丝之歌》，安装并启用 **AnySilkBoss**，然后点 **Start modded**。
 - **Nexus Mods / Vortex**　启用《丝之歌》扩展，安装并部署模组。手动安装时，将压缩包内的 `AnySilkBoss` 文件夹解压到游戏的 `BepInEx/plugins/` 目录。
 - **只装 DLL**　已安装 BepInEx 5 的玩家也可以直接把 DLL 放在 `BepInEx/plugins/AnySilkBoss/` 中。
 
-Thunderstore 和 Nexus Mods 发行版已内嵌两首替换曲，无需另放音乐文件。公开源码构建版使用游戏原声。
+从 GitHub 下载的两种安装包都使用游戏原声。Thunderstore 和 Nexus Mods 商店版已内嵌两首替换曲，无需另放音乐文件。
 
 遇到问题可到 [GitHub Issues](https://github.com/xieedechunniunai/AnySilkBoss/issues) 留言。请附游戏版本、其他模组、角色与纹章，说明在哪个阶段做了什么。若方便，请附录像时间点和 `BepInEx/LogOutput.log` 中对应的片段。
 
@@ -58,13 +58,13 @@ Follow the story to face **Silk, the Loombinder Matriarch**, with new attacks an
 
 ### Installation and updates
 
-This mod uses **BepInEx 5**. Choose one installation method and keep only one active copy of `AnySilkBoss.dll` when updating.
+Install [BepInExPack Silksong 1.0.3](https://thunderstore.io/c/hollow-knight-silksong/p/silksong_modding/BepInExPack_Silksong/) by silksong_modding for BepInEx 5. Choose one installation method and keep only one active copy of `AnySilkBoss.dll` when updating.
 
 - **Thunderstore / r2modman** — Install and enable **AnySilkBoss** in your Silksong profile, then choose **Start modded**.
 - **Nexus Mods / Vortex** — Enable the Silksong extension and deploy the mod. For manual installation, extract the included `AnySilkBoss` folder into the game’s `BepInEx/plugins/` directory.
 - **DLL only** — With BepInEx 5 installed, you can also place the DLL in `BepInEx/plugins/AnySilkBoss/`.
 
-The Thunderstore and Nexus Mods editions include two music tracks inside the DLL. Builds from the public repository play the original soundtrack.
+Both packages on GitHub use the original game soundtrack. Downloads from the Thunderstore and Nexus Mods websites include two replacement tracks in the DLL.
 
 For [bug reports](https://github.com/xieedechunniunai/AnySilkBoss/issues), include your game version, other mods, character, crest, fight phase and what you did. A video timestamp and the relevant part of `BepInEx/LogOutput.log` help reproduce the issue.
 

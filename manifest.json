@@ -3,5 +3,5 @@
   "version_number": "0.3.0",
   "website_url": "https://github.com/xieedechunniunai/AnySilkBoss",
   "description": "Face a tougher Grand Mother Silk, then return in Act 3 for Dawn, a six-phase rematch with free tool refills and retries inside the dream.",
-  "dependencies": ["BepInEx-BepInExPack_Silksong-5.4.2304"]
+  "dependencies": ["silksong_modding-BepInExPack_Silksong-1.0.3"]
 }
