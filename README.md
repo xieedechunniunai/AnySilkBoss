@@ -15,8 +15,8 @@ dotnet build AnySilkBoss.csproj -c Release -p:Platform=x64 -warnaserror
 | 输出 | 用途 |
 | --- | --- |
 | `bin/x64/Release/netstandard2.1/AnySilkBoss.dll` | 本地替换插件、核对程序集 |
-| `bin/Publish/AnySilkBoss-0.3.0-Thunderstore.zip` | 根目录含清单、图标、插件和玩家文档，供 Thunderstore 上传 |
-| `bin/Publish/AnySilkBoss-0.3.0-NexusMods.zip` | 插件和玩家文档位于 `AnySilkBoss/` 目录，可解压至 `BepInEx/plugins/` |
+| `bin/Publish/AnySilkBoss-0.3.1-Thunderstore.zip` | 根目录含清单、图标、插件和玩家文档，供 Thunderstore 上传 |
+| `bin/Publish/AnySilkBoss-0.3.1-NexusMods.zip` | 插件和玩家文档位于 `AnySilkBoss/` 目录，可解压至 `BepInEx/plugins/` |
 
 项目通过 [AnySilkBoss.csproj](AnySilkBoss.csproj) 的 `PackageMod` 目标打包。修改玩家说明请编辑 [docs/README.player.md](docs/README.player.md)，构建时它会被复制为压缩包根目录的 `README.md`。
 
@@ -38,16 +38,18 @@ dotnet build AnySilkBoss.csproj -c Release -p:Platform=x64 -warnaserror
 
 ### 关键时序
 
-1. 从 `Cradle_03_Destroyed` 入梦前，保存玩家与场景快照，并把本次挑战使用的可变库存换成独立副本。
+1. [挽歌计时](Source/Tools/NeedolinHold.cs)允许首次进房时已经开始的演奏。切场后要等弹琴键松开、音源停止才能重新计时。在 `Cradle_03_Destroyed` 以当前场景和地图区域排除嵌套记忆，再保存玩家和场景快照。
 2. 进入 `Cradle_03` 后，按原版规则处理蓝血，通过 `CollectFree` 给已装备的可补给工具装填。重试会重新加载同名场景。判断回调归属时要核对场景实例和会话代次。
 3. 梦境胜利复用 `Death Sequence` 的演出。按下聚集才从 `Ready 1` 进入 `Bind 1`，经过 `Bind Burst 1` 返回入口。普通版沿用剧情结局。
 4. 正常离梦先让原版完成换区和起身，再还原库存、场景持久项及输入。若切场失败仍留在战斗房间，继续保留死亡保护。
 
+[梦境库存](Source/Managers/MemoryInventory.cs)按原版读数复制工具和液体。其他系统也能创建 `toolAmountsOverride` 和 `ToolLiquidsOverride`，空字典也会改变工具数量的写入目标。返场时还原两者的原引用。保存退出时只复制入梦前的持久库存，排除临时覆盖和残留记忆标记，避免重读时应用过期的 `PreMemoryState`。
+
 ## 日志与发布
 
-0.3.0 针对游戏 1.1.33404 和 BepInEx 5.4.23.4 开发。查阅 `BepInEx/LogOutput.log` 时，先确认 `[Guard] dreamReady=True`。入梦、重试及返场会自动输出 `[Status]`。排查重生或存档问题时，请同时查看 `[Guard]`、`[Retry N]`、`[Memory]` 和 `[Tools]`。
+0.3.1 针对游戏 1.1.33404 和 BepInEx 5.4.23.4 开发。查阅 `BepInEx/LogOutput.log` 时，先确认 `[Guard] dreamReady=True`。用 `[Needolin]` 查看音源、计时和打断原因，用 `[Guard] 入梦检查` 核对区域、钢魂模式、记忆标记和两种库存覆盖。数量为 `0` 代表空字典，`null` 表示没有覆盖。入梦、重试及返场会自动输出 `[Status]`。排查重生或存档问题时，请同时查看 `[Guard]`、`[Retry N]`、`[Memory]` 和 `[Tools]`。
 
-发布前同步 `AnySilkBoss.csproj` 的 `Version` 和 [manifest.json](manifest.json) 的 `version_number`。在 [CHANGELOG.md](CHANGELOG.md) 添加对应版本的二级标题，例如 `## [0.3.0] - 2026-12-16`。GitHub 手动发布流程会按版本提取更新说明。
+发布前同步 `AnySilkBoss.csproj` 的 `Version` 和 [manifest.json](manifest.json) 的 `version_number`。在 [CHANGELOG.md](CHANGELOG.md) 添加对应版本的二级标题，例如 `## [0.3.1] - 2026-12-17`。GitHub 手动发布流程会按版本提取更新说明。
 
 两个站点使用同一个本地 Release 构建。发布含音乐的版本前，确认本地两首音频齐全，选择 `bin/Publish/` 下带对应站点后缀的 ZIP。PDB 仅留在编译输出目录。
 

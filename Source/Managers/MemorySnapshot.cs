@@ -14,13 +14,10 @@ namespace AnySilkBoss.Source.Managers;
 internal sealed class MemorySnapshot
 {
     private readonly PlayerData _player;
+    private readonly GameManager _game;
+    private readonly bool _storedBeforeEntry;
     private readonly List<(FieldInfo field, object? value)> _saved = new();
-    private readonly ToolItemsData _tools = new();
-    private readonly ToolItemLiquidsData _liquids = new();
-    private readonly ToolCrestsData _crests = new();
-    private readonly FloatingCrestSlotsData _extra = new();
-    private readonly FieldInfo _amounts;
-    private readonly FieldInfo? _liquidOverride;
+    private readonly MemoryInventory _inventory;
     private readonly PermadeathModes _steel;
     private readonly SceneData _scene = SceneData.instance;
     private readonly List<PersistentItemData<bool>> _arenaFlags = new();
@@ -34,30 +31,47 @@ internal sealed class MemorySnapshot
     private readonly Dictionary<FieldInfo, object?> _knightValues = new();
     private readonly object? _knightPlayer;
 
-    public bool Owns(PlayerData? pd) => ReferenceEquals(_player, pd) && pd?.profileID == _slot;
-    public bool Isolated => Owns(PlayerData.instance) && ReferenceEquals(_player.Tools, _tools)
-        && ReferenceEquals(_player.ToolLiquids, _liquids);
+    // SetLoadedGameData 先设置 GameManager.profileID，GetSaveGameData 才会同步 PlayerData.profileID。
+    // 导入别的槽位的存档或即时状态后，两者可以暂时不同。
+    public bool Owns(PlayerData? pd) => ReferenceEquals(pd, _player) &&
+        ReferenceEquals(GameManager.UnsafeInstance, _game) && ReferenceEquals(_game.playerData, pd) &&
+        _game.profileID == _slot;
+    public bool Isolated => Owns(PlayerData.instance) && _inventory.Isolated(_player);
 
-    public MemorySnapshot(PlayerData pd)
+    public MemorySnapshot(PlayerData pd, GameManager gm)
     {
         _player = pd;
-        _slot = pd.profileID;
+        _game = gm;
+        _slot = gm.profileID;
         _steel = pd.permadeathMode;
+        if (!Owns(PlayerData.instance))
+            throw new InvalidOperationException($"玩家数据已切换，取消入梦 slot={_slot}");
+        if (_steel == PermadeathModes.Dead)
+            throw new InvalidOperationException($"钢魂存档已死亡 slot={_slot}, steel={_steel}");
+
+        _inventory = new MemoryInventory(pd);
+        var zone = gm.GetCurrentMapZoneEnum();
+        bool memory = gm.IsMemoryScene();
+        _storedBeforeEntry = pd.HasStoredMemoryState;
+        Log.Info($"[Guard] 入梦检查 slot={_slot}, playerSlot={pd.profileID}, steel={_steel}, zone={zone}, " +
+                 $"memory={memory}, HasStoredMemoryState={_storedBeforeEntry}, {_inventory.Describe()}");
+        // 入口已限定在被毁的摇篮。以当前场景为准，存过记忆或存在临时库存都不能单独证明仍在梦中。
+        if (memory || GameManager.IsMemoryScene(zone))
+            throw new InvalidOperationException($"当前场景仍属于记忆，禁止嵌套入梦 zone={zone}, memory={memory}");
+        if (_storedBeforeEntry && zone == MapZone.NONE)
+            throw new InvalidOperationException("已有记忆标记且无法确定当前区域，取消入梦");
+        if (_storedBeforeEntry)
+            Log.Warn("[Guard] 非记忆场景保留了 HasStoredMemoryState，暂存原记忆状态，离梦后原样归还");
+
         _entryBlue = pd.healthBlue;
         _entryBottle = PendingBottle?.GetValue(null);
-        _queuedBlue = GameManager.UnsafeInstance != null ? GameManager.UnsafeInstance.QueuedBlueHealth : 0;
+        _queuedBlue = gm.QueuedBlueHealth;
         _visited = pd.scenesVisited?.Contains(MemoryManager.Arena) == true;
         _scene.PersistentBools.Mutate(item => CopyArenaValue(item, _arenaFlags));
         _scene.PersistentInts.Mutate(item => CopyArenaValue(item, _arenaInts));
-        _amounts = AccessTools.Field(typeof(PlayerData), "toolAmountsOverride")
-            ?? throw new MissingFieldException("PlayerData.toolAmountsOverride");
         const BindingFlags flags = BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic;
-        _liquidOverride = typeof(PlayerData).GetField("ToolLiquidsOverride", flags);
         var lastMarker = typeof(PlayerData).GetField("lastMarker", flags);
         if (lastMarker != null) _saved.Add((lastMarker, lastMarker.GetValue(pd)));
-        if (_steel == PermadeathModes.Dead || pd.HasStoredMemoryState ||
-            _amounts.GetValue(pd) != null || _liquidOverride?.GetValue(pd) != null)
-            throw new InvalidOperationException("已有其他记忆副本或不处于有效存档");
         foreach (string name in new[]
         {
             "prevHealth", "damagedBlue", "damagedPurple", "maxHealth", "health", "geo", "ShellShards", "silk", "silkParts", "IsSilkSpoolBroken",
@@ -66,25 +80,16 @@ internal sealed class MemorySnapshot
             "respawnType", "tempRespawnScene", "tempRespawnMarker", "tempRespawnType",
             "nonLethalRespawnScene", "nonLethalRespawnMarker", "nonLethalRespawnType",
             "hazardRespawnLocation", "hazardRespawnFacing", "disablePause",
-            "isInvincible", "CurrentCrestID", "PreviousCrestID", "IsCurrentCrestTemp", "ToolEquips",
-            "ExtraToolEquips", "Tools", "ToolLiquids", "PreMemoryState", "HasStoredMemoryState",
+            "isInvincible", "CurrentCrestID", "PreviousCrestID", "IsCurrentCrestTemp",
+            "PreMemoryState", "HasStoredMemoryState",
             "ToolPaneHasNew", "mapZone", "extraRestZone", "silkRegenMax", "TempShellShardStore"
         })
         {
             var field = AccessTools.Field(typeof(PlayerData), name)
                 ?? throw new MissingFieldException("PlayerData", name);
-            _saved.Add((field, field.GetValue(pd)));
+            var value = field.GetValue(pd);
+            _saved.Add((field, value is byte[] bytes ? bytes.Clone() : value));
         }
-
-        foreach (var p in pd.Tools.Enumerate()) _tools.SetData(p.Key, p.Value);
-        foreach (var p in pd.ToolLiquids.Enumerate()) _liquids.SetData(p.Key, p.Value);
-        foreach (var p in pd.ToolEquips.Enumerate())
-        {
-            var data = p.Value;
-            if (data.Slots != null) data.Slots = new List<ToolCrestsData.SlotData>(data.Slots);
-            _crests.SetData(p.Key, data);
-        }
-        foreach (var p in pd.ExtraToolEquips.Enumerate()) _extra.SetData(p.Key, p.Value);
 
         var knight = GameBindings.FindLoaded("Knight.PlayerData");
         if (knight != null && GameBindings.FindLoaded("KIS.KnightInSilksong") != null)
@@ -108,13 +113,14 @@ internal sealed class MemorySnapshot
 
     private static void CopyArenaValue<T>(PersistentItemData<T> item, List<PersistentItemData<T>> output)
     {
-        if (item.SceneName != MemoryManager.Arena) return;
-        output.Add(new PersistentItemData<T>
-        {
-            SceneName = item.SceneName, ID = item.ID, IsSemiPersistent = item.IsSemiPersistent,
-            Mutator = item.Mutator, Value = item.Value
-        });
+        if (item.SceneName == MemoryManager.Arena) output.Add(CloneItem(item));
     }
+
+    private static PersistentItemData<T> CloneItem<T>(PersistentItemData<T> item) => new()
+    {
+        SceneName = item.SceneName, ID = item.ID, IsSemiPersistent = item.IsSemiPersistent,
+        Mutator = item.Mutator, Value = item.Value
+    };
 
     // 使用运行时字典。serializedList 只是存档时生成的列表，直接修改不会复位场景。
     public void ResetArena() => ClearArena(_scene);
@@ -132,17 +138,13 @@ internal sealed class MemorySnapshot
     public void Begin()
     {
         PendingBottle?.SetValue(null, null);
-        _player.Tools = _tools;
-        _player.ToolLiquids = _liquids;
-        _player.ToolEquips = _crests;
-        _player.ExtraToolEquips = _extra;
         // 两个 Cradle 场景原本属于同一区，不能依赖原版一定检测到换区。
         _player.PreMemoryState = HeroItemsState.Record(HeroController.instance);
         _player.HasStoredMemoryState = true;
-        _player.CaptureToolAmountsOverride();
+        _inventory.Begin(_player);
         ResetArena();
         ClearTemporarySpawn();
-        Log.Info($"[Guard] 梦境副本已创建 slot={_slot}, steel={_steel}, liquidOverlay={_liquidOverride != null}");
+        Log.Info($"[Guard] 梦境副本已创建 slot={_slot}, steel={_steel}, isolated={Isolated}");
     }
 
     public void ClearTemporarySpawn()
@@ -159,7 +161,7 @@ internal sealed class MemorySnapshot
     {
         if (!Isolated) throw new InvalidOperationException("液体库存未隔离");
         PendingBottle?.SetValue(null, null);
-        var target = _liquidOverride?.GetValue(_player) as ToolItemLiquidsData ?? _liquids;
+        var target = _inventory.ActiveLiquids(_player);
         foreach (var tool in ToolItemManager.GetUnlockedTools())
         {
             if (tool is not ToolItemStatesLiquid liquid || !liquid.IsUnlocked ||
@@ -175,14 +177,19 @@ internal sealed class MemorySnapshot
     private void RestoreFields(PlayerData player, SceneData scene, int blue)
     {
         player.permadeathMode = _steel;
-        _amounts.SetValue(player, null);
-        _liquidOverride?.SetValue(player, null);
-        foreach (var entry in _saved) entry.field.SetValue(player, entry.value);
+        bool live = ReferenceEquals(player, _player);
+        _inventory.Restore(player, live);
+        foreach (var (field, value) in _saved)
+        {
+            if (!live && field.IsNotSerialized) continue;
+            field.SetValue(player, !live && value is byte[] bytes ? bytes.Clone() : value);
+        }
         player.healthBlue = blue;
         if (!_visited) player.scenesVisited?.Remove(MemoryManager.Arena);
         ClearArena(scene);
-        foreach (var item in _arenaFlags) scene.PersistentBools.SetValue(item);
-        foreach (var item in _arenaInts) scene.PersistentInts.SetValue(item);
+        // SetValue 直接保留条目引用。异步存档必须和之后可能还原的场景互相独立。
+        foreach (var item in _arenaFlags) scene.PersistentBools.SetValue(live ? item : CloneItem(item));
+        foreach (var item in _arenaInts) scene.PersistentInts.SetValue(live ? item : CloneItem(item));
     }
 
     // 仅给原版“保存并退出”使用。绝不把当前战斗的 PlayerData 直接交给异步写盘。
@@ -193,6 +200,14 @@ internal sealed class MemorySnapshot
             ReferenceEquals(copy.playerData, _player) || ReferenceEquals(copy.sceneData, _scene))
             throw new InvalidOperationException("退出保存缺少同槽位的独立副本");
         RestoreFields(copy.playerData, copy.sceneData, 0);
+        // 原版 LoadedFromMenu 会自动应用带标记的 PreMemoryState。只在写盘副本上消除
+        // 入梦前已确认过的残留标记，防止下次读档回滚血量、丝和货币。原会话仍保留原值。
+        if (_storedBeforeEntry)
+        {
+            copy.playerData.HasStoredMemoryState = false;
+            copy.playerData.PreMemoryState = default;
+            Log.Info("[Guard] 退出保存副本已排除非记忆场景的残留记忆标记");
+        }
         if (copy.playerData.HasStoredMemoryState || copy.playerData.health <= 0 ||
             copy.playerData.permadeathMode == PermadeathModes.Dead)
             throw new InvalidOperationException("退出保存状态无效");
@@ -200,19 +215,22 @@ internal sealed class MemorySnapshot
 
     public void Restore(bool leftMemory = true)
     {
+        if (!Owns(PlayerData.instance))
+        {
+            Log.Warn($"[Guard] 存档已切换，跳过旧快照还原 slot={_slot}");
+            return;
+        }
         // 进场失败时还没经历换区，保留当前蓝血。离开记忆时遵循原版的清零规则。
         RestoreFields(_player, _scene, leftMemory ? 0 : _entryBlue);
-        if (Owns(PlayerData.instance))
-        {
-            PendingBottle?.SetValue(null, _entryBottle);
-            var gm = GameManager.UnsafeInstance;
-            if (gm != null) gm.QueuedBlueHealth = leftMemory ? 0 : _queuedBlue;
-        }
+        PendingBottle?.SetValue(null, _entryBottle);
+        var gm = GameManager.UnsafeInstance;
+        if (gm != null) gm.QueuedBlueHealth = leftMemory ? 0 : _queuedBlue;
         foreach (var p in _knightValues)
         {
             try { p.Key.SetValue(_knightPlayer, p.Value); }
             catch (Exception error) { Log.Warn($"[KIS] 还原 {p.Key.Name} 失败: {error.Message}"); }
         }
-        Log.Info($"[Guard] 已还原梦境前状态 slot={_slot}, steel={_player.permadeathMode}, hp={_player.health}+{_player.healthBlue}, shards={_player.ShellShards}");
+        Log.Info($"[Guard] 已还原梦境前状态 slot={_slot}, steel={_player.permadeathMode}, hp={_player.health}+{_player.healthBlue}, " +
+                 $"shards={_player.ShellShards}, HasStoredMemoryState={_player.HasStoredMemoryState}, {_inventory.Describe()}");
     }
 }

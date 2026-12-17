@@ -1,5 +1,21 @@
 # 更新记录 · Changelog
 
+## [0.3.1] - 2026-12-17
+
+### 破晓 · 修复弹奏挽歌后无法入梦的问题
+
+- 修复了 0.3.0 中部分玩家在摇篮顶端连续演奏**深渊挽歌** 3 秒后仍无法入梦的问题。其他模组设置的临时工具数量和液体储备不会再被误判为正在进行的梦境。
+- 刚进房就开始演奏也能正常计时。入梦后请松开弹琴键，想提前离开时再演奏一次。
+- 离梦时恢复入场前的工具装填和液体储备。选择「保存并退出」时，梦境里的免费补给不会写入存档。蓝血仍按原版规则在离梦时清空，钢魂保护仍仅限这场梦境挑战。
+- 若仍无法入梦，可在 `BepInEx/LogOutput.log` 中搜索 `[Needolin]` 和 `[Guard]`，查看计时中断或入场失败的原因。
+
+### Dawn · Dream entry fix
+
+- Fixed a regression in 0.3.0 that could block dream entry after three seconds of **Elegy of the Deep** at the Cradle. Temporary tool charges and liquid reserves set by other mods no longer count as an active dream.
+- You can start playing as soon as you enter the room. Release the Needolin button after entering the dream, then play again to leave early.
+- Leaving restores your previous tool charges and liquid reserves. Save and Quit keeps free dream refills out of your save. Blue masks still clear on exit, and Steel Soul protection applies only to this dream challenge.
+- If entry still fails, look for `[Needolin]` and `[Guard]` in `BepInEx/LogOutput.log` to see what interrupted the song or blocked entry.
+
 ## [0.3.0] - 2026-12-16
 
 ### 破晓 · 梦境重试与终局

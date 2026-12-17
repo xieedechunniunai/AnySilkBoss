@@ -28,12 +28,14 @@ internal sealed partial class MemoryManager : MonoBehaviour
     internal bool HasIsolatedTools => _snapshot?.Isolated == true;
     internal bool OwnsSpawn => Protected && (InArena || (_returned && _exiting));
     private MemorySnapshot? _snapshot;
-    private bool _exiting, _returned, _busy, _armed, _enteredArena, _waitingForBind;
+    private bool _exiting, _returned, _busy, _enteredArena, _waitingForBind;
     // 重试会重新加载同名房间。跨帧操作必须比较代次，避免上一局的回调释放新一局的锁。
     private int _generation;
     private GameManager? _gm;
     private GameObject? _marker;
-    private float _hold, _nextProbe, _started;
+    private float _nextProbe, _started;
+    private NeedolinHold _song;
+    private bool _reportedMissingAudio;
     private bool _atEntrance;
     private AudioSource? _needolin;
     private bool _inputOwned;
@@ -72,8 +74,9 @@ internal sealed partial class MemoryManager : MonoBehaviour
         Subscribe();
         _generation++;
         _needolin = null;
-        _hold = _nextProbe = 0;
-        _armed = false;
+        _nextProbe = 0;
+        _reportedMissingAudio = false;
+        _song.Reset(waitForRelease: Protected);
         _atEntrance = to.name == Entrance;
         CleanupMarker();
         if (from.name == Arena || to.name == Arena)
@@ -187,9 +190,12 @@ internal sealed partial class MemoryManager : MonoBehaviour
             yield break;
         }
         if (!InArena || _exiting || _gm == null) yield break;
-        if (!HasIsolatedTools || !_gm.IsMemoryScene() || !Plugin.CanEnterMemory())
+        bool isolated = HasIsolatedTools;
+        bool memory = _gm.IsMemoryScene();
+        bool guarded = Plugin.CanEnterMemory();
+        if (!isolated || !memory || !guarded)
         {
-            Log.Error("[Guard] 入场复核失败，终止挑战");
+            Log.Error($"[Guard] 入场复核失败，终止挑战 isolated={isolated}, memory={memory}, protected={guarded}");
             TriggerExitMemory();
             yield break;
         }
@@ -234,36 +240,41 @@ internal sealed partial class MemoryManager : MonoBehaviour
         }
         if (!_atEntrance && !InArena) return;
         var hero = HeroController.instance;
-        if (_busy || SaveInProgress || _gm.IsInSceneTransition || hero == null || hero.cState.dead ||
-            DeathManager.Retrying || Time.timeScale <= 0 || ClimbLock.Active)
+        if (_busy || _gm.IsInSceneTransition || hero == null || hero.cState.dead || DeathManager.Retrying)
         {
-            _hold = 0;
+            _song.Interrupt("切场、过场或重生中");
             return;
         }
 
         if (_needolin == null && Time.unscaledTime >= _nextProbe)
         {
             _nextProbe = Time.unscaledTime + 0.5f;
-            _needolin = hero.transform.Find("Sounds/Needolin Memory")?.GetComponent<AudioSource>();
+            _needolin = hero.gameObject.transform.Find("Sounds/Needolin Memory")?.GetComponent<AudioSource>();
+            if (_needolin == null && !_reportedMissingAudio)
+            {
+                _reportedMissingAudio = true;
+                Log.Warn("[Needolin] 暂未找到 Sounds/Needolin Memory，继续检测");
+            }
+            else if (_needolin != null)
+                Log.Info($"[Needolin] 已找到挽歌音源 scene={SceneManager.GetActiveScene().name}, playing={_needolin.isPlaying}");
         }
-        bool playing = _needolin != null && _needolin.isPlaying;
-        if (!playing)
+        if (_needolin == null)
         {
-            if (_needolin != null) _armed = true;
-            _hold = 0;
+            _song.Interrupt("音源已释放");
             return;
         }
-        if (!_armed || (_atEntrance && Vector3.Distance(hero.transform.position, Return) > 15f))
-        {
-            _hold = 0;
-            return;
-        }
-        _hold += Time.deltaTime;
-        if (_hold < 3f) return;
-        _hold = 0;
-        _armed = false;
-        if (InArena) TriggerExitMemory(true);
-        else if (!Protected) Enter();
+
+        bool playing = _needolin.isPlaying;
+        bool pressed = _gm.inputHandler?.inputActions?.DreamNail?.IsPressed == true;
+        string? blocked = !playing ? null :
+            _gm.isPaused || Time.timeScale <= 0f ? "游戏暂停" :
+            ClimbLock.Active ? "攀升演出中" :
+            SaveInProgress ? "正在保存" :
+            _atEntrance && Vector3.Distance(hero.gameObject.transform.position, Return) > 15f ? "超出残骸范围" : null;
+        bool leaving = InArena;
+        if (!_song.Tick(playing, pressed, leaving, blocked, Time.deltaTime)) return;
+        if (leaving) TriggerExitMemory(true);
+        else Enter();
     }
 
     // SaveStats.IsAct3 就是 blackThreadWorld。GetSaveGameData 还有刷新成就及更新计时的副作用。
@@ -271,17 +282,29 @@ internal sealed partial class MemoryManager : MonoBehaviour
 
     internal void Enter()
     {
-        if (Protected || !_atEntrance || _gm == null || _gm.IsInSceneTransition || SaveInProgress ||
-            !CheckIsAct3() || PlayerData.instance.health <= 0) return;
-        if (!Plugin.CanEnterMemory() || DeathManager.Instance == null)
+        if (Protected || !_atEntrance || SceneManager.GetActiveScene().name != Entrance || _gm == null ||
+            _gm.IsInSceneTransition || SaveInProgress)
         {
-            Log.Error("[Guard] 死亡保护不完整，拒绝开启梦境");
+            Log.Warn($"[Memory] 入口不可用 scene={SceneManager.GetActiveScene().name}, protected={Protected}, " +
+                     $"transition={_gm?.IsInSceneTransition}, saving={SaveInProgress}");
+            return;
+        }
+        var pd = PlayerData.instance;
+        if (pd == null || !CheckIsAct3() || pd.health <= 0)
+        {
+            Log.Warn($"[Memory] 不满足入梦条件 act3={pd?.blackThreadWorld}, hp={pd?.health}");
+            return;
+        }
+        bool guarded = Plugin.CanEnterMemory();
+        if (!guarded || DeathManager.Instance == null)
+        {
+            Log.Error($"[Guard] 死亡保护不完整，拒绝开启梦境 patches={guarded}, manager={DeathManager.Instance != null}");
             return;
         }
         try
         {
             _enteredArena = false;
-            _snapshot = new MemorySnapshot(PlayerData.instance);
+            _snapshot = new MemorySnapshot(pd, _gm);
             _snapshot.Begin();
             _busy = true;
             _started = Time.realtimeSinceStartup;
@@ -415,7 +438,7 @@ internal sealed partial class MemoryManager : MonoBehaviour
     {
         // 仍留在挑战房间时不可撤销死亡保护。
         _exiting = _busy = false;
-        _armed = false;
+        _song.Reset(waitForRelease: true);
         SetForceCurrentSceneMemoryFlag(true);
         if (_gm != null) _gm.RespawningHero = false;
         var hero = HeroController.instance;
@@ -550,8 +573,8 @@ internal sealed partial class MemoryManager : MonoBehaviour
         _generation++;
         DeathManager.Instance?.Cancel();
         ClearFight();
-        _busy = _exiting = _returned = _armed = _waitingForBind = false;
-        _hold = 0;
+        _busy = _exiting = _returned = _waitingForBind = false;
+        _song.Reset(waitForRelease: true);
         CleanupMarker();
         SetForceCurrentSceneMemoryFlag(false);
         var snapshot = _snapshot;
